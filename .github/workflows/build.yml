@@ -72,6 +72,7 @@ jobs:
           #import <UIKit/UIKit.h>
           #import "Limelight.h"
           #include <stdlib.h>
+          #include <math.h>
           #include "Switch2Decode.h"
 
           @interface CLSwitch2Stream : NSObject<CBCentralManagerDelegate, CBPeripheralDelegate>
@@ -82,6 +83,16 @@ jobs:
           @property(nonatomic,strong) NSDate *lastReport;
           @property(nonatomic,weak) UIViewController *host;
           @property(nonatomic,strong) UIButton *badge;
+          @property(nonatomic,strong) UIView *overlay;
+          @property(nonatomic,strong) UILabel *overlayStatus;
+          @property(nonatomic,strong) UILabel *overlayInputs;
+          @property(nonatomic,strong) UILabel *overlayLog;
+          @property(nonatomic,strong) UILabel *deadLabel;
+          @property(nonatomic,strong) UILabel *gainLabel;
+          @property(nonatomic) SW2Input latest;
+          @property(nonatomic) NSInteger deadZone;
+          @property(nonatomic) float gain;
+          @property(nonatomic) BOOL lockedUntilNeutral;
           @property(nonatomic,strong) NSMutableArray<NSString *> *logLines;
           @property(nonatomic,strong) NSMutableSet<NSUUID *> *rejected;
           @property(nonatomic,copy) NSString *status;
@@ -100,6 +111,8 @@ jobs:
           @property(nonatomic) int rx;
           @property(nonatomic) int ry;
           -(void)start;
+          -(void)closeOverlay;
+          -(void)refreshOverlay;
           -(void)scan;
           -(void)initialize:(NSUInteger)index generation:(NSUInteger)g;
           -(BOOL)sendSample:(uint8_t)sample;
@@ -115,7 +128,8 @@ jobs:
           }
           -(void)show:(NSString *)message {
               self.status=message; [self note:message];
-              [self.badge setTitle:[@"SW2 · " stringByAppendingString:message] forState:UIControlStateNormal];
+              [self.badge setTitle:[@"⚙ SW2 · " stringByAppendingString:message] forState:UIControlStateNormal];
+              [self refreshOverlay];
           }
           -(void)installBadge {
               UIView *view=self.host.view; if(!view) return;
@@ -124,7 +138,8 @@ jobs:
               self.badge.layer.cornerRadius=9;
               self.badge.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
               [self.badge setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-              self.badge.contentEdgeInsets=UIEdgeInsetsMake(8,12,8,12);
+              self.badge.contentEdgeInsets=UIEdgeInsetsMake(10,14,10,14);
+              self.badge.accessibilityLabel=@"Moonlight Overlay öffnen";
               self.badge.translatesAutoresizingMaskIntoConstraints=NO;
               [self.badge addTarget:self action:@selector(openDiagnostics) forControlEvents:UIControlEventTouchUpInside];
               [view addSubview:self.badge];
@@ -133,22 +148,132 @@ jobs:
                 [self.badge.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-12],
                 [self.badge.widthAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.widthAnchor multiplier:0.90]]];
           }
+          -(UILabel *)overlayLabel:(NSString *)text size:(CGFloat)size strong:(BOOL)strong {
+              UILabel *label=[UILabel new]; label.text=text; label.numberOfLines=0;
+              label.font=[UIFont systemFontOfSize:size weight:strong?UIFontWeightSemibold:UIFontWeightRegular];
+              label.textColor=strong?UIColor.whiteColor:[UIColor colorWithRed:.72 green:.79 blue:.87 alpha:1];
+              return label;
+          }
+          -(UIButton *)overlayButton:(NSString *)title action:(SEL)action {
+              UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
+              b.backgroundColor=[UIColor colorWithRed:.13 green:.19 blue:.28 alpha:1]; b.layer.cornerRadius=10;
+              [b setTitleColor:[UIColor colorWithRed:.75 green:.88 blue:1 alpha:1] forState:UIControlStateNormal];
+              [b setTitle:title forState:UIControlStateNormal]; b.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+              b.titleLabel.numberOfLines=2; b.titleLabel.textAlignment=NSTextAlignmentCenter;
+              b.contentEdgeInsets=UIEdgeInsetsMake(10,12,10,12);
+              [b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
+              [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return b;
+          }
+          -(UIStackView *)buttonRow:(NSArray<UIView *> *)items {
+              UIStackView *row=[[UIStackView alloc] initWithArrangedSubviews:items]; row.axis=UILayoutConstraintAxisHorizontal;
+              row.distribution=UIStackViewDistributionFillEqually; row.spacing=10; return row;
+          }
+          -(void)refreshOverlay {
+              if(!self.overlay) return;
+              BOOL fresh=self.reports>0 && self.lastReport && -[self.lastReport timeIntervalSinceNow]<1;
+              self.overlayStatus.text=[NSString stringWithFormat:@"%@  ·  %lu Pakete",self.status ?: @"Nicht verbunden",(unsigned long)self.reports];
+              if(fresh) {
+                  SW2Input s=self.latest;
+                  self.overlayInputs.text=[NSString stringWithFormat:@"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X",s.x[0],s.x[1],s.x[2],s.x[3],s.face,s.directions,s.extra];
+              } else self.overlayInputs.text=@"Noch keine aktuellen Eingaben. SYNC am Controller halten.";
+              NSArray *lines=self.logLines ?: @[]; NSUInteger n=MIN((NSUInteger)5,lines.count);
+              self.overlayLog.text=n?[[lines subarrayWithRange:NSMakeRange(lines.count-n,n)] componentsJoinedByString:@"\n"]:@"Noch keine Diagnose.";
+          }
+          -(void)closeOverlay {
+              [self.overlay removeFromSuperview]; self.overlay=nil; self.overlayStatus=nil; self.overlayInputs=nil; self.overlayLog=nil; self.deadLabel=nil; self.gainLabel=nil;
+              self.badge.hidden=NO; self.lockedUntilNeutral=YES;
+          }
+          -(void)overlayReconnect { [self start]; [self openDiagnostics]; }
+          -(void)overlayCalibrate {
+              if(!self.reports || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>1) { [self note:@"Kalibrierung: keine aktuellen Eingaben"]; return; }
+              SW2Input s=self.latest;
+              for(int i=0;i<4;i++) if(abs((int)s.x[i]-2048)>450) { [self note:@"Kalibrierung: Sticks zuerst loslassen"]; return; }
+              self.cx=s.x[0]; self.cy=s.x[1]; self.rx=s.x[2]; self.ry=s.x[3]; self.calibrated=YES; [self note:@"Stick-Mittelpunkte neu kalibriert"];
+          }
+          -(void)overlayRumble {
+              if(!self.reports || self.rumbleBusy) { [self note:@"Vibration: erst Controller verbinden"]; return; }
+              if([self sendSample:3]) { self.rumbleBusy=YES; NSUInteger g=self.generation;
+                  __weak CLSwitch2Stream *weakSelf=self;
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                      CLSwitch2Stream *s=weakSelf; if(s.generation==g && s.rumbleBusy) { [s sendSample:0]; s.rumbleBusy=NO; }
+                  });
+              }
+          }
+          -(void)overlayCopy {
+              UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:@"%@\nPakete: %lu\n%@",self.status,(unsigned long)self.reports,[self.logLines componentsJoinedByString:@"\n"]];
+              [self note:@"Diagnose in Zwischenablage kopiert"];
+          }
+          -(void)changeDead:(UISlider *)slider {
+              self.deadZone=(NSInteger)lroundf(slider.value); self.deadLabel.text=[NSString stringWithFormat:@"Stick-Totzone · %ld",(long)self.deadZone];
+              [NSUserDefaults.standardUserDefaults setInteger:self.deadZone forKey:@"CLSW2DeadZone"];
+          }
+          -(void)changeGain:(UISlider *)slider {
+              self.gain=slider.value; self.gainLabel.text=[NSString stringWithFormat:@"Empfindlichkeit · %.0f %%",100*self.gain];
+              [NSUserDefaults.standardUserDefaults setFloat:self.gain forKey:@"CLSW2Gain"];
+          }
+          -(void)overlayDefaults {
+              self.deadZone=160; self.gain=1;
+              [NSUserDefaults.standardUserDefaults setInteger:160 forKey:@"CLSW2DeadZone"];
+              [NSUserDefaults.standardUserDefaults setFloat:1 forKey:@"CLSW2Gain"];
+              [self closeOverlay]; [self openDiagnostics]; [self note:@"Standardwerte wiederhergestellt"];
+          }
+          -(int16_t)axis:(int)raw center:(int)center {
+              int delta=raw-center, dead=(int)self.deadZone; int mag=abs(delta);
+              if(mag<=dead) return 0;
+              float scaled=(float)(mag-dead)/(1500-dead)*32767*self.gain;
+              int value=(int)fminf(scaled,32767); return (int16_t)(delta<0?-value:value);
+          }
           -(void)openDiagnostics {
-              if(!self.running || self.host.presentedViewController) return;
-              NSString *details=[NSString stringWithFormat:@"%@\nPakete: %lu\n\n%@",self.status,(unsigned long)self.reports,[self.logLines componentsJoinedByString:@"\n"]];
-              UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Switch 2 Pro · Diagnose" message:details preferredStyle:UIAlertControllerStyleAlert];
-              __weak CLSwitch2Stream *weakSelf=self;
-              [a addAction:[UIAlertAction actionWithTitle:@"Erneut suchen" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [weakSelf start]; }]];
-              [a addAction:[UIAlertAction actionWithTitle:@"Vibration testen" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-                  CLSwitch2Stream *s=weakSelf; if(!s || !s.reports || s.rumbleBusy) return;
-                  if([s sendSample:3]) { s.rumbleBusy=YES; NSUInteger g=s.generation;
-                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-                          if(s.generation==g && s.rumbleBusy) { [s sendSample:0]; s.rumbleBusy=NO; } });
-                  }
-              }]];
-              [a addAction:[UIAlertAction actionWithTitle:@"Diagnose kopieren" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ UIPasteboard.generalPasteboard.string=details; }]];
-              [a addAction:[UIAlertAction actionWithTitle:@"Schließen" style:UIAlertActionStyleCancel handler:nil]];
-              [self.host presentViewController:a animated:YES completion:nil];
+              if(!self.running || self.overlay || !self.host.view) return;
+              if(self.arrived) LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
+              self.neutralSent=YES; self.badge.hidden=YES;
+              UIView *view=self.host.view; UIView *shade=[UIView new]; self.overlay=shade;
+              shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.64]; shade.translatesAutoresizingMaskIntoConstraints=NO;
+              [view addSubview:shade];
+              UIView *panel=[UIView new]; panel.translatesAutoresizingMaskIntoConstraints=NO;
+              panel.backgroundColor=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1]; panel.layer.cornerRadius=22; panel.clipsToBounds=YES;
+              [shade addSubview:panel];
+              UILayoutGuide *safe=shade.safeAreaLayoutGuide;
+              NSLayoutConstraint *width=[panel.widthAnchor constraintEqualToConstant:540]; width.priority=UILayoutPriorityDefaultHigh;
+              [NSLayoutConstraint activateConstraints:@[
+                [shade.leadingAnchor constraintEqualToAnchor:view.leadingAnchor],[shade.trailingAnchor constraintEqualToAnchor:view.trailingAnchor],
+                [shade.topAnchor constraintEqualToAnchor:view.topAnchor],[shade.bottomAnchor constraintEqualToAnchor:view.bottomAnchor],
+                [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
+                [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
+                [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
+              UILabel *title=[self overlayLabel:@"Moonlight · Steuerung" size:23 strong:YES];
+              UIButton *close=[self overlayButton:@"Fertig" action:@selector(closeOverlay)];
+              UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
+              [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+              header.translatesAutoresizingMaskIntoConstraints=NO; [panel addSubview:header];
+              UIScrollView *scroll=[UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints=NO; scroll.alwaysBounceVertical=YES; [panel addSubview:scroll];
+              UIStackView *stack=[UIStackView new]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=13; stack.translatesAutoresizingMaskIntoConstraints=NO;
+              [scroll addSubview:stack];
+              [NSLayoutConstraint activateConstraints:@[
+                [header.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:18],[header.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-18],
+                [header.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],
+                [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-10],
+                [scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:18],[scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-18],
+                [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+                [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+                [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
+              [stack addArrangedSubview:[self overlayLabel:@"SWITCH 2 PRO CONTROLLER" size:12 strong:YES]];
+              self.overlayStatus=[self overlayLabel:@"" size:19 strong:YES]; [stack addArrangedSubview:self.overlayStatus];
+              self.overlayInputs=[self overlayLabel:@"" size:14 strong:NO]; self.overlayInputs.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+              [stack addArrangedSubview:self.overlayInputs];
+              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Neu verbinden" action:@selector(overlayReconnect)],[self overlayButton:@"Kalibrieren" action:@selector(overlayCalibrate)]]]];
+              [stack addArrangedSubview:[self overlayButton:@"Vibration testen" action:@selector(overlayRumble)]];
+              [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
+              self.deadLabel=[self overlayLabel:[NSString stringWithFormat:@"Stick-Totzone · %ld",(long)self.deadZone] size:15 strong:YES]; [stack addArrangedSubview:self.deadLabel];
+              UISlider *dead=[UISlider new]; dead.minimumValue=0; dead.maximumValue=450; dead.value=self.deadZone; [dead addTarget:self action:@selector(changeDead:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:dead];
+              self.gainLabel=[self overlayLabel:[NSString stringWithFormat:@"Empfindlichkeit · %.0f %%",100*self.gain] size:15 strong:YES]; [stack addArrangedSubview:self.gainLabel];
+              UISlider *gain=[UISlider new]; gain.minimumValue=.5; gain.maximumValue=1.5; gain.value=self.gain; [gain addTarget:self action:@selector(changeGain:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:gain];
+              [stack addArrangedSubview:[self overlayButton:@"Standardwerte" action:@selector(overlayDefaults)]];
+              [stack addArrangedSubview:[self overlayLabel:@"DIAGNOSE" size:12 strong:YES]];
+              self.overlayLog=[self overlayLabel:@"" size:12 strong:NO]; self.overlayLog.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.overlayLog];
+              [stack addArrangedSubview:[self overlayButton:@"Diagnose kopieren" action:@selector(overlayCopy)]];
+              [stack addArrangedSubview:[self overlayLabel:@"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream." size:12 strong:NO]];
+              [self refreshOverlay];
           }
           -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid {
               CBCharacteristic *c=self.channels[uuid]; CBPeripheral *p=self.pad;
@@ -183,6 +308,9 @@ jobs:
           -(void)start {
               [self stop];
               self.logLines=[NSMutableArray array]; self.rejected=[NSMutableSet set]; self.reports=0;
+              NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+              self.deadZone=[defaults objectForKey:@"CLSW2DeadZone"]?MAX(0,MIN(450,[defaults integerForKey:@"CLSW2DeadZone"])):160;
+              self.gain=[defaults objectForKey:@"CLSW2Gain"]?fmaxf(.5,fminf(1.5,[defaults floatForKey:@"CLSW2Gain"])):1; self.lockedUntilNeutral=NO;
               [self installBadge]; [self show:@"Bluetooth startet"];
               if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]) {
                   [self show:@"Bluetooth-Datenschutztext fehlt"];
@@ -194,6 +322,7 @@ jobs:
               self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf;
                   if(!s || !s.running) { [timer invalidate]; return; }
+                  [s refreshOverlay];
                   if(s.pad && !s.reports && s.attemptTime && -[s.attemptTime timeIntervalSinceNow]>20) {
                       [s show:@"Timeout – erneut suchen"]; [s.rejected addObject:s.pad.identifier];
                       [s.central cancelPeripheralConnection:s.pad]; s.attemptTime=nil;
@@ -208,7 +337,7 @@ jobs:
           }
           -(void)stop {
               if(self.rumbleBusy) [self sendSample:0]; self.rumbleBusy=NO;
-              self.generation++; [self.badge removeFromSuperview]; self.badge=nil;
+              self.generation++; [self closeOverlay]; [self.badge removeFromSuperview]; self.badge=nil;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
               self.running=NO; self.arrived=NO; self.neutralSent=YES; self.calibrated=NO;
               [self.watchdog invalidate]; self.watchdog=nil;
@@ -299,7 +428,7 @@ jobs:
           -(void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
               if(!self.running || p!=self.pad || error || ![c.UUID.UUIDString.uppercaseString isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) return;
               SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
-              self.reports++; if(self.reports==1) [self show:@"Eingaben empfangen"];
+              self.latest=s; self.reports++; if(self.reports==1) [self show:@"Eingaben empfangen"];
               self.lastReport=[NSDate date];
               if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
               if(!self.arrived) {
@@ -317,10 +446,15 @@ jobs:
                   self.ry=abs((int)s.x[3]-2048)<400?s.x[3]:2048;
                   self.calibrated=YES;
               }
+              if(self.overlay) return;
+              if(self.lockedUntilNeutral) {
+                  BOOL neutral=(SW2Buttons(s)==0 && !(s.face&32) && !(s.directions&32) && abs((int)s.x[0]-self.cx)<200 && abs((int)s.x[1]-self.cy)<200 && abs((int)s.x[2]-self.rx)<200 && abs((int)s.x[3]-self.ry)<200);
+                  if(!neutral) return; self.lockedUntilNeutral=NO;
+              }
               self.neutralSent=NO;
               LiSendMultiControllerEvent(0,1,SW2Buttons(s),(s.directions&32)?255:0,(s.face&32)?255:0,
-                  SW2Axis(s.x[0],self.cx),SW2Axis(s.x[1],self.cy),
-                  SW2Axis(s.x[2],self.rx),SW2Axis(s.x[3],self.ry));
+                  [self axis:s.x[0] center:self.cx],[self axis:s.x[1] center:self.cy],
+                  [self axis:s.x[2] center:self.rx],[self axis:s.x[3] center:self.ry]);
           }
           @end
 
@@ -388,7 +522,7 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="2"
+          info["CFBundleVersion"]="3"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -427,7 +561,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v2
+          name: Moonlight-SW2-v3
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
