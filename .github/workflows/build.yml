@@ -80,6 +80,16 @@ jobs:
           @property(nonatomic,strong) NSMutableDictionary<NSString *, CBCharacteristic *> *channels;
           @property(nonatomic,strong) NSTimer *watchdog;
           @property(nonatomic,strong) NSDate *lastReport;
+          @property(nonatomic,weak) UIViewController *host;
+          @property(nonatomic,strong) UIButton *badge;
+          @property(nonatomic,strong) NSMutableArray<NSString *> *logLines;
+          @property(nonatomic,strong) NSMutableSet<NSUUID *> *rejected;
+          @property(nonatomic,copy) NSString *status;
+          @property(nonatomic) NSUInteger reports;
+          @property(nonatomic) NSUInteger generation;
+          @property(nonatomic) BOOL setupStarted;
+          @property(nonatomic) BOOL rumbleBusy;
+          @property(nonatomic,strong) NSDate *attemptTime;
           @property(nonatomic) NSInteger remainingServices;
           @property(nonatomic) BOOL running;
           @property(nonatomic) BOOL arrived;
@@ -90,14 +100,92 @@ jobs:
           @property(nonatomic) int rx;
           @property(nonatomic) int ry;
           -(void)start;
+          -(void)scan;
+          -(void)initialize:(NSUInteger)index generation:(NSUInteger)g;
+          -(BOOL)sendSample:(uint8_t)sample;
           -(void)stop;
           @end
 
           @implementation CLSwitch2Stream
+          -(void)note:(NSString *)message {
+              if (!self.logLines) self.logLines=[NSMutableArray array];
+              [self.logLines addObject:message];
+              if(self.logLines.count>35) [self.logLines removeObjectAtIndex:0];
+              NSLog(@"SW2: %@",message);
+          }
+          -(void)show:(NSString *)message {
+              self.status=message; [self note:message];
+              [self.badge setTitle:[@"SW2 · " stringByAppendingString:message] forState:UIControlStateNormal];
+          }
+          -(void)installBadge {
+              UIView *view=self.host.view; if(!view) return;
+              self.badge=[UIButton buttonWithType:UIButtonTypeSystem];
+              self.badge.backgroundColor=[UIColor colorWithWhite:0 alpha:0.78];
+              self.badge.layer.cornerRadius=9;
+              self.badge.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+              [self.badge setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+              self.badge.contentEdgeInsets=UIEdgeInsetsMake(8,12,8,12);
+              self.badge.translatesAutoresizingMaskIntoConstraints=NO;
+              [self.badge addTarget:self action:@selector(openDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+              [view addSubview:self.badge];
+              [NSLayoutConstraint activateConstraints:@[
+                [self.badge.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+                [self.badge.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-12],
+                [self.badge.widthAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.widthAnchor multiplier:0.90]]];
+          }
+          -(void)openDiagnostics {
+              if(!self.running || self.host.presentedViewController) return;
+              NSString *details=[NSString stringWithFormat:@"%@\nPakete: %lu\n\n%@",self.status,(unsigned long)self.reports,[self.logLines componentsJoinedByString:@"\n"]];
+              UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Switch 2 Pro · Diagnose" message:details preferredStyle:UIAlertControllerStyleAlert];
+              __weak CLSwitch2Stream *weakSelf=self;
+              [a addAction:[UIAlertAction actionWithTitle:@"Erneut suchen" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [weakSelf start]; }]];
+              [a addAction:[UIAlertAction actionWithTitle:@"Vibration testen" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+                  CLSwitch2Stream *s=weakSelf; if(!s || !s.reports || s.rumbleBusy) return;
+                  if([s sendSample:3]) { s.rumbleBusy=YES; NSUInteger g=s.generation;
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                          if(s.generation==g && s.rumbleBusy) { [s sendSample:0]; s.rumbleBusy=NO; } });
+                  }
+              }]];
+              [a addAction:[UIAlertAction actionWithTitle:@"Diagnose kopieren" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ UIPasteboard.generalPasteboard.string=details; }]];
+              [a addAction:[UIAlertAction actionWithTitle:@"Schließen" style:UIAlertActionStyleCancel handler:nil]];
+              [self.host presentViewController:a animated:YES completion:nil];
+          }
+          -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid {
+              CBCharacteristic *c=self.channels[uuid]; CBPeripheral *p=self.pad;
+              if(!c || !p || p.state!=CBPeripheralStateConnected) return NO;
+              CBCharacteristicWriteType t=(c.properties&CBCharacteristicPropertyWriteWithoutResponse)?CBCharacteristicWriteWithoutResponse:CBCharacteristicWriteWithResponse;
+              if(t==CBCharacteristicWriteWithoutResponse && !p.canSendWriteWithoutResponse) return NO;
+              if(t==CBCharacteristicWriteWithResponse && !(c.properties&CBCharacteristicPropertyWrite)) return NO;
+              if(length>[p maximumWriteValueLengthForType:t]) return NO;
+              [p writeValue:[NSData dataWithBytes:bytes length:length] forCharacteristic:c type:t]; return YES;
+          }
+          -(BOOL)sendSample:(uint8_t)sample {
+              uint8_t b[]={0x0a,0x91,1,2,0,4,0,0,sample,0,0,0};
+              BOOL ok=[self writeBytes:b length:sizeof(b) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
+              [self note:ok? [NSString stringWithFormat:@"Rumble TX %u",sample]:@"Rumble: Kanal nicht verfügbar"];
+              return ok;
+          }
+          -(void)initialize:(NSUInteger)index generation:(NSUInteger)g {
+              if(!self.running || self.generation!=g || self.reports || index>=6) return;
+              static const uint8_t packets[6][16]={
+                {7,0x91,1,1,0,0,0,0},{0x16,0x91,1,1,0,0,0,0},
+                {9,0x91,1,7,0,8,0,0,1,0,0,0,0,0,0,0},
+                {0x0c,0x91,1,2,0,4,0,0,0x27,0,0,0},
+                {0x0c,0x91,1,4,0,4,0,0,0x27,0,0,0},
+                {3,0x91,1,0x0a,0,4,0,0,9,0,0,0}};
+              static const NSUInteger sizes[]={8,8,16,12,12,12};
+              if(!self.channels[@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"]) { [self show:@"Befehlskanal fehlt"]; return; }
+              BOOL ok=[self writeBytes:packets[index] length:sizes[index] channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
+              if(ok) [self note:[NSString stringWithFormat:@"Initialisierung %lu/6",(unsigned long)(index+1)]];
+              __weak CLSwitch2Stream *weakSelf=self;
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [weakSelf initialize:index+(ok?1:0) generation:g]; });
+          }
           -(void)start {
               [self stop];
+              self.logLines=[NSMutableArray array]; self.rejected=[NSMutableSet set]; self.reports=0;
+              [self installBadge]; [self show:@"Bluetooth startet"];
               if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]) {
-                  NSLog(@"Controller Lab: missing Bluetooth privacy key");
+                  [self show:@"Bluetooth-Datenschutztext fehlt"];
                   return;
               }
               self.running=YES;
@@ -106,6 +194,10 @@ jobs:
               self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf;
                   if(!s || !s.running) { [timer invalidate]; return; }
+                  if(s.pad && !s.reports && s.attemptTime && -[s.attemptTime timeIntervalSinceNow]>20) {
+                      [s show:@"Timeout – erneut suchen"]; [s.rejected addObject:s.pad.identifier];
+                      [s.central cancelPeripheralConnection:s.pad]; s.attemptTime=nil;
+                  }
                   if(s.arrived && !s.neutralSent &&
                      ([UIApplication sharedApplication].applicationState != UIApplicationStateActive ||
                       !s.lastReport || -[s.lastReport timeIntervalSinceNow]>0.35)) {
@@ -115,6 +207,8 @@ jobs:
               }];
           }
           -(void)stop {
+              if(self.rumbleBusy) [self sendSample:0]; self.rumbleBusy=NO;
+              self.generation++; [self.badge removeFromSuperview]; self.badge=nil;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
               self.running=NO; self.arrived=NO; self.neutralSent=YES; self.calibrated=NO;
               [self.watchdog invalidate]; self.watchdog=nil;
@@ -124,17 +218,27 @@ jobs:
               self.pad=nil; self.central=nil; self.channels=nil; self.lastReport=nil;
           }
           -(void)scan {
-              if(self.running && !self.pad && self.central.state==CBManagerStatePoweredOn)
-                  [self.central scanForPeripheralsWithServices:nil options:nil];
+              if(self.running && !self.pad && self.central.state==CBManagerStatePoweredOn) {
+                  [self show:@"Suche – SYNC halten"];
+                  [self.central scanForPeripheralsWithServices:nil options:@{CBCentralManagerScanOptionAllowDuplicatesKey:@YES}];
+              }
           }
           -(void)centralManagerDidUpdateState:(CBCentralManager *)central {
-              if(central==self.central) [self scan];
+              if(central!=self.central) return;
+              if(central.state==CBManagerStatePoweredOn) [self scan];
+              else [self show:[NSString stringWithFormat:@"Bluetooth Status %ld",(long)central.state]];
           }
           -(void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *,id> *)ad RSSI:(NSNumber *)rssi {
               if(!self.running || central!=self.central || self.pad) return;
               NSData *md=ad[CBAdvertisementDataManufacturerDataKey];
               const uint8_t *b=md.bytes;
-              if(md.length<9 || b[5]!=0x7e || b[6]!=0x05 || b[7]!=0x69 || b[8]!=0x20) return;
+              BOOL exact=(md.length>=9 && b[5]==0x7e && b[6]==0x05 && b[7]==0x69 && b[8]==0x20);
+              NSString *name=ad[CBAdvertisementDataLocalNameKey] ?: p.name ?: @"";
+              BOOL named=[name localizedCaseInsensitiveContainsString:@"Pro Controller"];
+              if((!exact && !named) || [self.rejected containsObject:p.identifier]) return;
+              self.generation++; self.attemptTime=[NSDate date]; self.reports=0; self.setupStarted=NO;
+              [self show:[NSString stringWithFormat:@"Gefunden (%@)",exact?@"BLE-ID":@"Name"]];
+              [self note:[NSString stringWithFormat:@"%@ RSSI %@",name,rssi]];
               [central stopScan]; self.pad=p;
               [central connectPeripheral:p options:nil];
               NSLog(@"Controller Lab: Switch 2 Pro found");
@@ -142,50 +246,68 @@ jobs:
           -(void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)p {
               if(!self.running || central!=self.central || p!=self.pad) return;
               self.channels=[NSMutableDictionary dictionary]; self.calibrated=NO;
+              [self show:@"BLE verbunden – Dienste"];
               p.delegate=self;
               [p discoverServices:@[[CBUUID UUIDWithString:@"00C5AF5D-1964-4E30-8F51-1956F96BD280"],[CBUUID UUIDWithString:@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD0"]]];
           }
           -(void)lost:(CBPeripheral *)p {
               if(p!=self.pad) return;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
-              self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
+              self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
               [self scan];
           }
           -(void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
-              if(c==self.central) [self lost:p];
+              if(c==self.central) { [self note:error.localizedDescription ?: @"BLE getrennt"]; [self lost:p]; }
           }
           -(void)centralManager:(CBCentralManager *)c didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
-              if(c==self.central) [self lost:p];
+              if(c==self.central) { [self note:error.localizedDescription ?: @"BLE getrennt"]; [self lost:p]; }
           }
           -(void)peripheral:(CBPeripheral *)p didDiscoverServices:(NSError *)error {
               if(!self.running || p!=self.pad) return;
-              if(error || !p.services.count) { [self.central cancelPeripheralConnection:p]; return; }
+              if(error || !p.services.count) { [self note:error.localizedDescription ?: @"Keine Dienste"]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
               self.remainingServices=p.services.count;
-              for(CBService *s in p.services) [p discoverCharacteristics:nil forService:s];
+              for(CBService *s in p.services) { [self note:s.UUID.UUIDString]; [p discoverCharacteristics:nil forService:s]; }
           }
           -(void)peripheral:(CBPeripheral *)p didDiscoverCharacteristicsForService:(CBService *)s error:(NSError *)error {
               if(!self.running || p!=self.pad) return;
               for(CBCharacteristic *c in s.characteristics) self.channels[c.UUID.UUIDString.uppercaseString]=c;
               if(--self.remainingServices>0) return;
               CBCharacteristic *native=self.channels[@"7492866C-EC3E-4619-8258-32755FFCC0F8"];
-              if(!native) { [self.central cancelPeripheralConnection:p]; return; }
+              if(!native) { [self note:@"Kein nativer SW2-Kanal"]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
               CBCharacteristic *enable=self.channels[@"00C5AF5D-1964-4E30-8F51-1956F96BD282"];
               if(enable && (enable.properties & CBCharacteristicPropertyWrite)) {
                   const uint8_t value[]={1,0}; [p writeValue:[NSData dataWithBytes:value length:sizeof(value)] forCharacteristic:enable type:CBCharacteristicWriteWithResponse];
               }
+              for(NSString *uuid in @[@"C765A961-D9D8-4D36-A20A-5315B111836A",@"506D9F7D-4278-4E95-A549-326BA77657E0"]) {
+                  CBCharacteristic *reply=self.channels[uuid]; if(reply) [p setNotifyValue:YES forCharacteristic:reply];
+              }
               [p setNotifyValue:YES forCharacteristic:native];
-              NSLog(@"Controller Lab: subscribed to native input");
+              [self show:@"SW2 erkannt – warte auf Daten"];
+              NSUInteger g=self.generation;
+              __weak CLSwitch2Stream *weakSelf=self;
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                  CLSwitch2Stream *s=weakSelf; if(!s || s.generation!=g || s.reports || s.setupStarted) return;
+                  s.setupStarted=YES; [s show:@"Initialisierung"]; [s initialize:0 generation:g];
+              });
+          }
+          -(void)peripheral:(CBPeripheral *)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
+              if(p==self.pad) [self note:[NSString stringWithFormat:@"Notify %@: %@",c.UUID.UUIDString,error.localizedDescription ?: (c.isNotifying?@"OK":@"Aus")]];
+          }
+          -(void)peripheral:(CBPeripheral *)p didWriteValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
+              if(p==self.pad) [self note:[NSString stringWithFormat:@"Write %@: %@",c.UUID.UUIDString,error.localizedDescription ?: @"OK"]];
           }
           -(void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
               if(!self.running || p!=self.pad || error || ![c.UUID.UUIDString.uppercaseString isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) return;
-              SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) return;
+              SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
+              self.reports++; if(self.reports==1) [self show:@"Eingaben empfangen"];
               self.lastReport=[NSDate date];
               if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
               if(!self.arrived) {
                   uint32_t supported=PLAY_FLAG|BACK_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG|LB_FLAG|RB_FLAG|LS_CLK_FLAG|RS_CLK_FLAG|A_FLAG|B_FLAG|X_FLAG|Y_FLAG|SPECIAL_FLAG;
-                  if(LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,0)!=0) return;
+                  int result=LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,0);
+                  if(result!=0) { if(self.reports%40==1) [self show:[NSString stringWithFormat:@"Host-Anmeldung: %d",result]]; return; }
                   self.arrived=YES;
-                  NSLog(@"Controller Lab: controller reported to the host");
+                  [self show:@"Verbunden – bereit"];
               }
               if(!self.calibrated) {
                   // Leave both sticks untouched until connected; reject an obviously deflected axis.
@@ -204,12 +326,14 @@ jobs:
 
           // Stream lifecycle entry points. Single experimental controller, player 1.
           static CLSwitch2Stream *CLActiveSW2;
-          static void CLStartSwitch2(void) {
-              [CLActiveSW2 stop];
-              CLActiveSW2=[CLSwitch2Stream new]; [CLActiveSW2 start];
+          static void CLStartSwitch2(UIViewController *host) {
+              dispatch_async(dispatch_get_main_queue(),^{
+                  [CLActiveSW2 stop]; CLActiveSW2=[CLSwitch2Stream new]; CLActiveSW2.host=host; [CLActiveSW2 start];
+              });
           }
           static void CLStopSwitch2(void) {
-              [CLActiveSW2 stop]; CLActiveSW2=nil;
+              if(NSThread.isMainThread) { [CLActiveSW2 stop]; CLActiveSW2=nil; }
+              else dispatch_async(dispatch_get_main_queue(),^{ [CLActiveSW2 stop]; CLActiveSW2=nil; });
           }
           CL_SOURCE_EOF
           cat > apply_patch.py <<'CL_SOURCE_EOF'
@@ -219,14 +343,14 @@ jobs:
           root=Path("upstream")
           view=root/"Limelight/ViewControllers/StreamFrameViewController.m"
           s=view.read_text()
-          if "CLStartSwitch2();" in s:
+          if "CLStartSwitch2(self);" in s:
               raise SystemExit("Already patched")
           def replace(pattern, replacement):
               global s
               s,n=re.subn(pattern,replacement,s,count=1)
               if n != 1:
                   raise SystemExit("Upstream changed: missing anchor " + pattern)
-          replace(r"(\[self->_controllerSupport\s+connectionEstablished\];)",r"\1\n        CLStartSwitch2();")
+          replace(r"(\[self->_controllerSupport\s+connectionEstablished\];)",r"\1\n        CLStartSwitch2(self);")
           replace(r"(-\s*\(void\)\s*returnToMainFrame\s*\{)",r"\1\n    CLStopSwitch2();")
           replace(r"(-\s*\(void\)\s*connectionTerminated:\s*\(int\)\s*errorCode\s*\{)",r"\1\n    dispatch_async(dispatch_get_main_queue(), ^{ CLStopSwitch2(); });")
           s=re.sub(r"(-\s*\(UIVerticalBarBehavior\)preferredVerticalBarBehavior[^\{]*\{.*?\n\})",r"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n\1\n#endif",s,count=1,flags=re.S)
@@ -264,6 +388,7 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
+          info["CFBundleVersion"]="2"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -302,7 +427,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2
+          name: Moonlight-SW2-v2
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
