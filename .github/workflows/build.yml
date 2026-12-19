@@ -230,6 +230,13 @@ jobs:
           replace(r"(-\s*\(void\)\s*returnToMainFrame\s*\{)",r"\1\n    CLStopSwitch2();")
           replace(r"(-\s*\(void\)\s*connectionTerminated:\s*\(int\)\s*errorCode\s*\{)",r"\1\n    dispatch_async(dispatch_get_main_queue(), ^{ CLStopSwitch2(); });")
           view.write_text('#import "Switch2Streaming.inc"\n'+s)
+          renderer=root/"Limelight/Stream/VideoDecoderRenderer.m"
+          video=renderer.read_text()
+          # Xcode 26.6 SDK no longer declares UIWindowScene's display-link selector.
+          old="[windowScene displayLinkWithTarget:self selector:@selector(displayLinkCallback:)]"
+          if old in video:
+              video=video.replace(old,"[CADisplayLink displayLinkWithTarget:self selector:@selector(displayLinkCallback:)]",1)
+              renderer.write_text(video)
           plist=root/"Limelight/Limelight-Info.plist"
           info=plistlib.loads(plist.read_bytes())
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
