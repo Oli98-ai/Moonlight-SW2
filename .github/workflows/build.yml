@@ -245,6 +245,13 @@ jobs:
               '    [self performSelector:NSSelectorFromString(@"setNeedsUpdateOfVerticalBarConfiguration")];\n'
               '}')
           reveal.write_text(ui)
+          stream=root/"Limelight/Input/StreamView.m"
+          touch=stream.read_text()
+          pattern=r"(if \(@available\(iOS 27\.1, \*\)\) \{.*?\[self addInteraction:hingeInteraction\];\s*\})"
+          touch,n=re.subn(pattern,r"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n\1\n#endif",touch,count=1,flags=re.S)
+          if "UIHingeInteraction" in touch and n!=1:
+              raise SystemExit("Cannot guard hinge interaction")
+          stream.write_text(touch)
           plist=root/"Limelight/Limelight-Info.plist"
           info=plistlib.loads(plist.read_bytes())
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
