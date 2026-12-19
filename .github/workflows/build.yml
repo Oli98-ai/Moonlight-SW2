@@ -237,6 +237,14 @@ jobs:
           if old in video:
               video=video.replace(old,"[CADisplayLink displayLinkWithTarget:self selector:@selector(displayLinkCallback:)]",1)
               renderer.write_text(video)
+          reveal=root/"Limelight/ViewControllers/SWRevealViewController.m"
+          ui=reveal.read_text()
+          # A new sidebar API is not declared by the available SDK; call only if supported at runtime.
+          ui=ui.replace("[self setNeedsUpdateOfVerticalBarConfiguration];",
+              'if ([self respondsToSelector:NSSelectorFromString(@"setNeedsUpdateOfVerticalBarConfiguration")]) {\n'
+              '    [self performSelector:NSSelectorFromString(@"setNeedsUpdateOfVerticalBarConfiguration")];\n'
+              '}')
+          reveal.write_text(ui)
           plist=root/"Limelight/Limelight-Info.plist"
           info=plistlib.loads(plist.read_bytes())
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
