@@ -229,6 +229,7 @@ jobs:
           replace(r"(\[self->_controllerSupport\s+connectionEstablished\];)",r"\1\n        CLStartSwitch2();")
           replace(r"(-\s*\(void\)\s*returnToMainFrame\s*\{)",r"\1\n    CLStopSwitch2();")
           replace(r"(-\s*\(void\)\s*connectionTerminated:\s*\(int\)\s*errorCode\s*\{)",r"\1\n    dispatch_async(dispatch_get_main_queue(), ^{ CLStopSwitch2(); });")
+          s=re.sub(r"(-\s*\(UIVerticalBarBehavior\)preferredVerticalBarBehavior[^\{]*\{.*?\n\})",r"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n\1\n#endif",s,count=1,flags=re.S)
           view.write_text('#import "Switch2Streaming.inc"\n'+s)
           renderer=root/"Limelight/Stream/VideoDecoderRenderer.m"
           video=renderer.read_text()
