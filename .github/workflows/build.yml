@@ -70,6 +70,7 @@ jobs:
           // https://github.com/moonlight-stream/moonlight-common-c
           #import <CoreBluetooth/CoreBluetooth.h>
           #import <UIKit/UIKit.h>
+          #import <VideoToolbox/VideoToolbox.h>
           #import "Limelight.h"
           #import "StreamConfiguration.h"
           #import "StreamManager.h"
@@ -88,6 +89,14 @@ jobs:
                   config.frameRate=[q[@"fps"] intValue]; config.bitRate=[q[@"mbps"] intValue]*1000;
               }
               if(q[@"pcAudio"]) config.playAudioOnPC=[q[@"pcAudio"] boolValue];
+              if(q[@"optimize"]) config.optimizeGameSettings=[q[@"optimize"] boolValue];
+              // Preserve upstream settings when no codec override is requested.
+              NSString *codec=q[@"codec"];
+              if([codec isEqualToString:@"h264"]) config.supportedVideoFormats=VIDEO_FORMAT_H264;
+              else if([codec isEqualToString:@"hevc"] && VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
+                  // Offer HEVC and H.264 fallback; preserve an already-enabled HEVC HDR profile.
+                  config.supportedVideoFormats=VIDEO_FORMAT_H264|VIDEO_FORMAT_H265|(config.supportedVideoFormats & VIDEO_FORMAT_H265_MAIN10);
+              }
           }
           static NSArray<NSNumber *> *CLMapFlags(void) {
               return @[@(A_FLAG),@(B_FLAG),@(X_FLAG),@(Y_FLAG),@(LB_FLAG),@(RB_FLAG),@(PLAY_FLAG),@(BACK_FLAG),@(LS_CLK_FLAG),@(RS_CLK_FLAG),@(DOWN_FLAG),@(RIGHT_FLAG),@(LEFT_FLAG),@(UP_FLAG),@(SPECIAL_FLAG)];
@@ -123,6 +132,22 @@ jobs:
           @property(nonatomic) BOOL comboHeld;
           @property(nonatomic,strong) NSDate *lastStats;
           @property(nonatomic,strong) UISwitch *audioSwitch;
+          @property(nonatomic,strong) UISwitch *optimizeSwitch;
+          @property(nonatomic,strong) UISwitch *adaptiveSwitch;
+          @property(nonatomic,strong) UIButton *codecButton;
+          @property(nonatomic,strong) UILabel *adaptiveLabel;
+          @property(nonatomic,strong) NSDate *poorSince;
+          @property(nonatomic) BOOL adapted;
+          @property(nonatomic,copy) NSString *networkMessage;
+          @property(nonatomic,strong) UISwitch *gameRumbleSwitch;
+          @property(nonatomic,strong) UILabel *gameRumbleLabel;
+          @property(nonatomic) BOOL gameRumbleEnabled;
+          @property(nonatomic) BOOL gameSampleActive;
+          @property(nonatomic,strong) NSDate *lastGameEvent;
+          @property(nonatomic,strong) NSDate *lastGameSample;
+          @property(nonatomic) NSUInteger rumbleEvents;
+          @property(nonatomic) NSUInteger rumbleSamples;
+          @property(nonatomic) uint8_t lastSampleID;
           @property(nonatomic,strong) UIButton *badge;
           @property(nonatomic,strong) UIView *overlay;
           @property(nonatomic,strong) UILabel *overlayStatus;
@@ -156,6 +181,10 @@ jobs:
           -(void)openDiagnostics;
           -(void)refreshQuality;
           -(void)refreshMapping;
+          -(void)gameRumbleLow:(uint16_t)low high:(uint16_t)high;
+          -(void)networkStatus:(int)status;
+          -(void)networkTick;
+          -(void)stopGameRumble;
           -(void)refreshOverlay;
           -(void)scan;
           -(void)initialize:(NSUInteger)index generation:(NSUInteger)g;
@@ -225,6 +254,7 @@ jobs:
                   NSString *stats=[self.manager getStatsOverlayText];
                   self.overlayStats.text=stats.length?stats:@"Noch keine Stream-Statistik verfügbar.";
               }
+              self.gameRumbleLabel.text=[NSString stringWithFormat:@"Spiel-Rumble: %lu Ereignisse · %lu gesendete Effekte",(unsigned long)self.rumbleEvents,(unsigned long)self.rumbleSamples];
               NSArray *lines=self.logLines ?: @[]; NSUInteger n=MIN((NSUInteger)5,lines.count);
               self.overlayLog.text=n?[[lines subarrayWithRange:NSMakeRange(lines.count-n,n)] componentsJoinedByString:@"\n"]:@"Noch keine Diagnose.";
           }
@@ -233,6 +263,8 @@ jobs:
               self.overlayStats=nil; self.lastStats=nil; self.qualityLabel=nil; self.bitrateLabel=nil; self.bitrateSlider=nil;
               self.resolutionButton=nil; self.fpsButton=nil; self.qualitySwitch=nil; self.audioSwitch=nil;
               self.mapSourceButton=nil; self.mapTargetButton=nil;
+              self.optimizeSwitch=nil; self.adaptiveSwitch=nil; self.codecButton=nil; self.adaptiveLabel=nil;
+              self.gameRumbleSwitch=nil; self.gameRumbleLabel=nil;
               self.badge.hidden=NO; self.lockedUntilNeutral=YES;
           }
           -(void)overlayReconnect { [self start]; [self openDiagnostics]; }
@@ -242,7 +274,33 @@ jobs:
               for(int i=0;i<4;i++) if(abs((int)s.x[i]-2048)>450) { [self note:@"Kalibrierung: Sticks zuerst loslassen"]; return; }
               self.cx=s.x[0]; self.cy=s.x[1]; self.rx=s.x[2]; self.ry=s.x[3]; self.calibrated=YES; [self note:@"Stick-Mittelpunkte neu kalibriert"];
           }
+          -(void)stopGameRumble {
+              if(self.gameSampleActive && [self sendSample:0]) self.gameSampleActive=NO;
+          }
+          -(void)toggleGameRumble:(UISwitch *)sender {
+              self.gameRumbleEnabled=sender.on;
+              [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2GameRumble"];
+              if(!sender.on) [self stopGameRumble];
+          }
+          -(void)gameRumbleLow:(uint16_t)low high:(uint16_t)high {
+              if(!self.running || !self.arrived) return;
+              self.rumbleEvents++;
+              if(!self.gameRumbleEnabled || self.overlay || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) { [self stopGameRumble]; return; }
+              self.lastGameEvent=[NSDate date];
+              int strength=MAX(low,high);
+              if(strength<1024) { [self stopGameRumble]; return; }
+              // Approximate Xbox motor strength with short, documented built-in controller samples.
+              // Avoid sound-producing patterns and repeated writes while the motor request is unchanged.
+              uint8_t sample=strength<16000?3:(strength<45000?5:1);
+              NSTimeInterval elapsed=self.lastGameSample?-[self.lastGameSample timeIntervalSinceNow]:100;
+              if(elapsed<0.22 || (self.gameSampleActive && sample==self.lastSampleID && elapsed<0.9)) return;
+              if(self.rumbleBusy) return;
+              if([self sendSample:sample]) {
+                  self.gameSampleActive=YES; self.lastSampleID=sample; self.lastGameSample=[NSDate date]; self.rumbleSamples++;
+              }
+          }
           -(void)overlayRumble {
+              [self stopGameRumble];
               if(!self.reports || self.rumbleBusy) { [self note:@"Vibration: erst Controller verbinden"]; return; }
               if([self sendSample:3]) { self.rumbleBusy=YES; NSUInteger g=self.generation;
                   __weak CLSwitch2Stream *weakSelf=self;
@@ -277,11 +335,48 @@ jobs:
               NSDictionary *q=self.quality;
               self.qualitySwitch.on=[q[@"enabled"] boolValue];
               self.audioSwitch.on=q[@"pcAudio"]?[q[@"pcAudio"] boolValue]:self.config.playAudioOnPC;
-              [self.resolutionButton setTitle:[NSString stringWithFormat:@"%@p",q[@"height"]] forState:UIControlStateNormal];
+              [self.resolutionButton setTitle:[NSString stringWithFormat:@"%@ × %@",q[@"width"],q[@"height"]] forState:UIControlStateNormal];
+              self.optimizeSwitch.on=q[@"optimize"]?[q[@"optimize"] boolValue]:self.config.optimizeGameSettings;
+              self.adaptiveSwitch.on=[q[@"adaptive"] boolValue];
+              NSString *codec=q[@"codec"] ?: @"auto";
+              [self.codecButton setTitle:[codec isEqualToString:@"hevc"]?@"Codec: HEVC bevorzugt":([codec isEqualToString:@"h264"]?@"Codec: H.264":@"Codec: Moonlight-Standard") forState:UIControlStateNormal];
+              self.adaptiveLabel.text=self.networkMessage ?: @"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.";
               [self.fpsButton setTitle:[NSString stringWithFormat:@"%@ FPS",q[@"fps"]] forState:UIControlStateNormal];
               self.bitrateSlider.value=[q[@"mbps"] floatValue];
               self.bitrateLabel.text=[NSString stringWithFormat:@"Bitrate · %@ Mbit/s",q[@"mbps"]];
               self.qualityLabel.text=[NSString stringWithFormat:@"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@",self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.0,[q[@"enabled"] boolValue]?@"Auswahl gespeichert – gilt beim nächsten Stream.":@"Moonlight-Standardwerte beim nächsten Stream."];
+          }
+          -(void)changeOptimize:(UISwitch *)sender {
+              self.quality[@"optimize"]=@(sender.on); [self saveQuality];
+          }
+          -(void)changeAdaptive:(UISwitch *)sender {
+              self.quality[@"adaptive"]=@(sender.on); [self saveQuality];
+          }
+          -(void)networkStatus:(int)status {
+              if(status==CONN_STATUS_POOR) {
+                  if(!self.poorSince) self.poorSince=[NSDate date];
+                  if(!self.adapted) self.networkMessage=@"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.";
+              } else if(status==CONN_STATUS_OKAY) {
+                  self.poorSince=nil;
+                  if(!self.adapted) self.networkMessage=@"Verbindung stabil. Keine Anpassung erforderlich.";
+              }
+              [self refreshQuality];
+          }
+          -(void)networkTick {
+              if(self.adapted || !self.poorSince || -[self.poorSince timeIntervalSinceNow]<10 || ![self.quality[@"adaptive"] boolValue]) return;
+              self.adapted=YES;
+              int current=MAX(2,(int)lround(self.config.bitRate/1000.0));
+              int next=MAX(2,(int)floor(current*0.70));
+              if([self.quality[@"enabled"] boolValue]) next=MIN(next,[self.quality[@"mbps"] intValue]);
+              if(next>=current) return;
+              if(![self.quality[@"enabled"] boolValue]) {
+                  self.quality[@"width"]=@(self.config.width);
+                  self.quality[@"height"]=@(self.config.height);
+                  self.quality[@"fps"]=@(self.config.frameRate);
+              }
+              self.quality[@"mbps"]=@(next); self.quality[@"enabled"]=@YES;
+              self.networkMessage=[NSString stringWithFormat:@"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt.",next];
+              [self note:self.networkMessage]; [self saveQuality];
           }
           -(void)changeQualityEnabled:(UISwitch *)sender {
               self.quality[@"enabled"]=@(sender.on); [self saveQuality];
@@ -299,6 +394,7 @@ jobs:
           -(void)qualityLow { [self setQualityHeight:720 width:1280 fps:30 mbps:4]; }
           -(void)qualityMid { [self setQualityHeight:1080 width:1920 fps:60 mbps:12]; }
           -(void)qualityHigh { [self setQualityHeight:1440 width:2560 fps:60 mbps:30]; }
+          -(void)qualityIPad { [self setQualityHeight:2048 width:2732 fps:60 mbps:35]; }
           -(void)leaveForQuality {
               UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Stream neu verbinden?" message:@"Die Auswahl ist gespeichert. Starte dieselbe Anwendung erneut in Moonlight, um die neuen Werte zu nutzen. Das PC-Spiel wird nicht beendet oder pausiert." preferredStyle:UIAlertControllerStyleAlert];
               [a addAction:[UIAlertAction actionWithTitle:@"Abbrechen" style:UIAlertActionStyleCancel handler:nil]];
@@ -316,11 +412,13 @@ jobs:
               self.qualitySwitch=[UISwitch new]; [self.qualitySwitch addTarget:self action:@selector(changeQualityEnabled:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:@"Eigene Qualität verwenden" control:self.qualitySwitch]];
               [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Sparsam" action:@selector(qualityLow)],[self overlayButton:@"Ausgewogen" action:@selector(qualityMid)],[self overlayButton:@"Heimnetz" action:@selector(qualityHigh)]]]];
+              [stack addArrangedSubview:[self overlayButton:@"iPad Pro 12,9″ · 2732 × 2048 / 60 FPS" action:@selector(qualityIPad)]];
+              [stack addArrangedSubview:[self overlayLabel:@"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen." size:13 strong:NO]];
               self.resolutionButton=[self overlayButton:@"Auflösung" action:NULL]; self.fpsButton=[self overlayButton:@"FPS" action:NULL];
               __weak CLSwitch2Stream *weakSelf=self;
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *res=[NSMutableArray array], *fps=[NSMutableArray array];
-                  for(NSArray *pair in @[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160]]) {
+                  for(NSArray *pair in @[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]]) {
                       NSString *title=[NSString stringWithFormat:@"%@ × %@",pair[0],pair[1]];
                       [res addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"width"]=pair[0]; ss.quality[@"height"]=pair[1]; ss.quality[@"enabled"]=@YES; [ss saveQuality]; }]];
                   }
@@ -334,6 +432,20 @@ jobs:
               self.bitrateLabel=[self overlayLabel:@"" size:15 strong:YES]; [stack addArrangedSubview:self.bitrateLabel];
               self.bitrateSlider=[UISlider new]; self.bitrateSlider.minimumValue=2; self.bitrateSlider.maximumValue=60;
               [self.bitrateSlider addTarget:self action:@selector(changeBitrate:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:self.bitrateSlider];
+              self.codecButton=[self overlayButton:@"Codec" action:NULL];
+              if(@available(iOS 14.0,*)) {
+                  NSMutableArray *options=[NSMutableArray array];
+                  for(NSArray *pair in @[@[@"auto",@"Moonlight-Standard"],@[@"hevc",@"HEVC bevorzugen (H.264-Fallback)"],@[@"h264",@"H.264"]]) {
+                      [options addObject:[UIAction actionWithTitle:pair[1] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"codec"]=pair[0]; [ss saveQuality]; }]];
+                  }
+                  self.codecButton.menu=[UIMenu menuWithTitle:@"Video-Codec für nächsten Stream" children:options]; self.codecButton.showsMenuAsPrimaryAction=YES;
+              }
+              [stack addArrangedSubview:self.codecButton];
+              self.optimizeSwitch=[UISwitch new]; [self.optimizeSwitch addTarget:self action:@selector(changeOptimize:) forControlEvents:UIControlEventValueChanged];
+              [stack addArrangedSubview:[self switchRow:@"PC-Auflösung anpassen" control:self.optimizeSwitch]];
+              self.adaptiveSwitch=[UISwitch new]; [self.adaptiveSwitch addTarget:self action:@selector(changeAdaptive:) forControlEvents:UIControlEventValueChanged];
+              [stack addArrangedSubview:[self switchRow:@"Netz-Automatik (nächster Stream)" control:self.adaptiveSwitch]];
+              self.adaptiveLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.adaptiveLabel];
               self.audioSwitch=[UISwitch new]; [self.audioSwitch addTarget:self action:@selector(changeAudio:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:@"Ton auch am PC abspielen" control:self.audioSwitch]];
               [stack addArrangedSubview:[self overlayButton:@"Stream-Menü öffnen" action:@selector(leaveForQuality)]];
@@ -387,7 +499,7 @@ jobs:
           -(void)openDiagnostics {
               if(!self.running || self.overlay || !self.host.view) return;
               if(self.arrived) LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
-              self.neutralSent=YES; self.badge.hidden=YES;
+              [self stopGameRumble]; self.neutralSent=YES; self.badge.hidden=YES;
               UIView *view=self.host.view; UIView *shade=[UIView new]; self.overlay=shade;
               shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.64]; shade.translatesAutoresizingMaskIntoConstraints=NO;
               [view addSubview:shade];
@@ -424,6 +536,10 @@ jobs:
               self.overlayInputs=[self overlayLabel:@"" size:14 strong:NO]; self.overlayInputs.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
               [stack addArrangedSubview:self.overlayInputs];
               [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Neu verbinden" action:@selector(overlayReconnect)],[self overlayButton:@"Kalibrieren" action:@selector(overlayCalibrate)]]]];
+              self.gameRumbleSwitch=[UISwitch new]; self.gameRumbleSwitch.on=self.gameRumbleEnabled;
+              [self.gameRumbleSwitch addTarget:self action:@selector(toggleGameRumble:) forControlEvents:UIControlEventValueChanged];
+              [stack addArrangedSubview:[self switchRow:@"Spiel-Vibration (experimentell)" control:self.gameRumbleSwitch]];
+              self.gameRumbleLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.gameRumbleLabel];
               [stack addArrangedSubview:[self overlayButton:@"Vibration testen" action:@selector(overlayRumble)]];
               [self buildQuality:stack];
               [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
@@ -474,6 +590,9 @@ jobs:
               self.logLines=[NSMutableArray array]; self.rejected=[NSMutableSet set]; self.reports=0;
               NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
               self.quality=[CLQuality() mutableCopy];
+              self.gameRumbleEnabled=[defaults objectForKey:@"CLSW2GameRumble"]?[defaults boolForKey:@"CLSW2GameRumble"]:YES;
+              self.lastGameEvent=nil; self.lastGameSample=nil; self.rumbleEvents=0; self.rumbleSamples=0;
+              self.poorSince=nil; self.adapted=NO; self.networkMessage=nil;
               NSDictionary *initial=@{@"width":@(self.config.width ?: 1920),@"height":@(self.config.height ?: 1080),@"fps":@(self.config.frameRate ?: 60),@"mbps":@(MAX(2,MIN(60,(int)lround(self.config.bitRate/1000.0)))),@"enabled":@NO};
               for(NSString *key in initial) if(!self.quality[key]) self.quality[key]=initial[key];
               self.mapping=[[defaults dictionaryForKey:@"CLSW2Mapping"] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -491,6 +610,8 @@ jobs:
               self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf;
                   if(!s || !s.running) { [timer invalidate]; return; }
+                  [s networkTick];
+                  if(s.gameSampleActive && (!s.lastGameEvent || -[s.lastGameEvent timeIntervalSinceNow]>1.1 || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || s.overlay || !s.lastReport || -[s.lastReport timeIntervalSinceNow]>.35)) [s stopGameRumble];
                   [s refreshOverlay];
                   if(s.pad && !s.reports && s.attemptTime && -[s.attemptTime timeIntervalSinceNow]>20) {
                       [s show:@"Timeout – erneut suchen"]; [s.rejected addObject:s.pad.identifier];
@@ -505,6 +626,7 @@ jobs:
               }];
           }
           -(void)stop {
+              [self stopGameRumble]; self.gameSampleActive=NO;
               if(self.rumbleBusy) [self sendSample:0]; self.rumbleBusy=NO;
               self.generation++; [self closeOverlay]; [self.badge removeFromSuperview]; self.badge=nil;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
@@ -551,7 +673,7 @@ jobs:
           -(void)lost:(CBPeripheral *)p {
               if(p!=self.pad) return;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
-              self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
+              self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.gameSampleActive=NO; self.lastGameSample=nil; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
               [self scan];
           }
           -(void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
@@ -602,7 +724,7 @@ jobs:
               if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
               if(!self.arrived) {
                   uint32_t supported=PLAY_FLAG|BACK_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG|LB_FLAG|RB_FLAG|LS_CLK_FLAG|RS_CLK_FLAG|A_FLAG|B_FLAG|X_FLAG|Y_FLAG|SPECIAL_FLAG;
-                  int result=LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,0);
+                  int result=LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,LI_CCAP_RUMBLE);
                   if(result!=0) { if(self.reports%40==1) [self show:[NSString stringWithFormat:@"Host-Anmeldung: %d",result]]; return; }
                   self.arrived=YES;
                   [self show:@"Verbunden – bereit"];
@@ -637,6 +759,13 @@ jobs:
                   [CLActiveSW2 stop]; CLActiveSW2=[CLSwitch2Stream new]; CLActiveSW2.host=host; CLActiveSW2.config=config; CLActiveSW2.manager=manager; CLActiveSW2.leaveStream=leaveStream; [CLActiveSW2 start];
               });
           }
+          static void CLForwardRumble(UIViewController *host, uint16_t number, uint16_t low, uint16_t high) {
+              if(number!=0) return;
+              dispatch_async(dispatch_get_main_queue(),^{ if(CLActiveSW2.host==host) [CLActiveSW2 gameRumbleLow:low high:high]; });
+          }
+          static void CLForwardNetwork(UIViewController *host, int status) {
+              dispatch_async(dispatch_get_main_queue(),^{ if(CLActiveSW2.host==host) [CLActiveSW2 networkStatus:status]; });
+          }
           static void CLStopSwitch2(void) {
               if(NSThread.isMainThread) { [CLActiveSW2 stop]; CLActiveSW2=nil; }
               else dispatch_async(dispatch_get_main_queue(),^{ [CLActiveSW2 stop]; CLActiveSW2=nil; });
@@ -660,6 +789,8 @@ jobs:
           replace(r"(\[self->_controllerSupport\s+connectionEstablished\];)",r"\1\n        CLStartSwitch2(self,self.streamConfig,self->_streamMan, ^{ [self returnToMainFrame]; });")
           replace(r"(-\s*\(void\)\s*returnToMainFrame\s*\{)",r"\1\n    CLStopSwitch2();")
           replace(r"(-\s*\(void\)\s*connectionTerminated:\s*\(int\)\s*errorCode\s*\{)",r"\1\n    dispatch_async(dispatch_get_main_queue(), ^{ CLStopSwitch2(); });")
+          replace(r"(-\s*\(void\)\s*rumble:\s*\(unsigned short\)\s*controllerNumber\s+lowFreqMotor:\s*\(unsigned short\)\s*lowFreqMotor\s+highFreqMotor:\s*\(unsigned short\)\s*highFreqMotor\s*\{)",r"\1\n    CLForwardRumble(self,controllerNumber,lowFreqMotor,highFreqMotor);")
+          replace(r"(-\s*\(void\)\s*connectionStatusUpdate:\s*\(int\)\s*status\s*\{)",r"\1\n    CLForwardNetwork(self,status);")
           s=re.sub(r"(-\s*\(UIVerticalBarBehavior\)preferredVerticalBarBehavior[^\{]*\{.*?\n\})",r"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n\1\n#endif",s,count=1,flags=re.S)
           view.write_text('#import "Switch2Streaming.inc"\n'+s)
           renderer=root/"Limelight/Stream/VideoDecoderRenderer.m"
@@ -695,7 +826,7 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="4"
+          info["CFBundleVersion"]="5"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -734,7 +865,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v4
+          name: Moonlight-SW2-v5
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
