@@ -1,1 +1,283 @@
+name: Build Moonlight SW2
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch, patch and build Moonlight
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --recursive https://github.com/moonlight-stream/moonlight-ios.git upstream
+          git -C upstream rev-parse HEAD | tee upstream-revision.txt
+          cat > upstream/Limelight/ViewControllers/Switch2Decode.h <<'CL_SOURCE_EOF'
+          #pragma once
+          #include <stdint.h>
+          #include <stddef.h>
 
+          typedef struct {
+              uint8_t face, directions, extra;
+              uint16_t x[4];
+          } SW2Input;
+          static inline int SW2Decode(const uint8_t *b, size_t n, SW2Input *out) {
+              if (!b || !out || n != 63) return 0;
+              out->face=b[2]; out->directions=b[3]; out->extra=b[4];
+              for (int i=0;i<2;++i) {
+                  size_t j=5+3*i;
+                  out->x[i*2] = b[j] | ((b[j+1]&0x0F)<<8);
+                  out->x[i*2+1] = (b[j+1]>>4) | (b[j+2]<<4);
+              }
+              return 1;
+          }
+          static inline int16_t SW2Axis(int raw, int center) {
+              int delta=raw-center;
+              const int dead=160, span=1500;
+              if (delta>=span) return 32767;
+              if (delta<=-span) return -32767;
+              if (delta>dead) return (int16_t)((delta-dead)*32767/(span-dead));
+              if (delta< -dead) return (int16_t)((delta+dead)*32767/(span-dead));
+              return 0;
+          }
+          static inline uint32_t SW2Buttons(SW2Input s) {
+              // Xbox positional mapping for Windows: Nintendo B->A, A->B, Y->X, X->Y.
+              uint32_t flags=0;
+              if(s.face&1) flags|=0x1000;
+              if(s.face&2) flags|=0x2000;
+              if(s.face&4) flags|=0x4000;
+              if(s.face&8) flags|=0x8000;
+              if(s.face&16) flags|=0x0200;
+              if(s.face&64) flags|=0x0010;
+              if(s.face&128) flags|=0x0080;
+              if(s.directions&1) flags|=0x0002;
+              if(s.directions&2) flags|=0x0008;
+              if(s.directions&4) flags|=0x0004;
+              if(s.directions&8) flags|=0x0001;
+              if(s.directions&16) flags|=0x0100;
+              if(s.directions&64) flags|=0x0020;
+              if(s.directions&128) flags|=0x0040;
+              if(s.extra&1) flags|=0x0400;
+              return flags;
+          }
+          CL_SOURCE_EOF
+          cat > upstream/Limelight/ViewControllers/Switch2Streaming.inc <<'CL_SOURCE_EOF'
+          // Controller Lab experiment: original implementation of the documented
+          // Switch 2 BLE report protocol, adapted to Moonlight's input API.
+          // Sources: https://github.com/ndeadly/switch2_controller_research
+          // https://github.com/moonlight-stream/moonlight-common-c
+          #import <CoreBluetooth/CoreBluetooth.h>
+          #import <UIKit/UIKit.h>
+          #import "Limelight.h"
+          #include <stdlib.h>
+          #include "Switch2Decode.h"
+
+          @interface CLSwitch2Stream : NSObject<CBCentralManagerDelegate, CBPeripheralDelegate>
+          @property(nonatomic,strong) CBCentralManager *central;
+          @property(nonatomic,strong) CBPeripheral *pad;
+          @property(nonatomic,strong) NSMutableDictionary<NSString *, CBCharacteristic *> *channels;
+          @property(nonatomic,strong) NSTimer *watchdog;
+          @property(nonatomic,strong) NSDate *lastReport;
+          @property(nonatomic) NSInteger remainingServices;
+          @property(nonatomic) BOOL running;
+          @property(nonatomic) BOOL arrived;
+          @property(nonatomic) BOOL neutralSent;
+          @property(nonatomic) BOOL calibrated;
+          @property(nonatomic) int cx;
+          @property(nonatomic) int cy;
+          @property(nonatomic) int rx;
+          @property(nonatomic) int ry;
+          -(void)start;
+          -(void)stop;
+          @end
+
+          @implementation CLSwitch2Stream
+          -(void)start {
+              [self stop];
+              if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]) {
+                  NSLog(@"Controller Lab: missing Bluetooth privacy key");
+                  return;
+              }
+              self.running=YES;
+              self.central=[[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
+              __weak CLSwitch2Stream *weakSelf=self;
+              self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
+                  CLSwitch2Stream *s=weakSelf;
+                  if(!s || !s.running) { [timer invalidate]; return; }
+                  if(s.arrived && !s.neutralSent &&
+                     ([UIApplication sharedApplication].applicationState != UIApplicationStateActive ||
+                      !s.lastReport || -[s.lastReport timeIntervalSinceNow]>0.35)) {
+                      LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
+                      s.neutralSent=YES;
+                  }
+              }];
+          }
+          -(void)stop {
+              if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
+              self.running=NO; self.arrived=NO; self.neutralSent=YES; self.calibrated=NO;
+              [self.watchdog invalidate]; self.watchdog=nil;
+              [self.central stopScan];
+              if (self.pad) [self.central cancelPeripheralConnection:self.pad];
+              self.pad.delegate=nil; self.central.delegate=nil;
+              self.pad=nil; self.central=nil; self.channels=nil; self.lastReport=nil;
+          }
+          -(void)scan {
+              if(self.running && !self.pad && self.central.state==CBManagerStatePoweredOn)
+                  [self.central scanForPeripheralsWithServices:nil options:nil];
+          }
+          -(void)centralManagerDidUpdateState:(CBCentralManager *)central {
+              if(central==self.central) [self scan];
+          }
+          -(void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *,id> *)ad RSSI:(NSNumber *)rssi {
+              if(!self.running || central!=self.central || self.pad) return;
+              NSData *md=ad[CBAdvertisementDataManufacturerDataKey];
+              const uint8_t *b=md.bytes;
+              if(md.length<9 || b[5]!=0x7e || b[6]!=0x05 || b[7]!=0x69 || b[8]!=0x20) return;
+              [central stopScan]; self.pad=p;
+              [central connectPeripheral:p options:nil];
+              NSLog(@"Controller Lab: Switch 2 Pro found");
+          }
+          -(void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)p {
+              if(!self.running || central!=self.central || p!=self.pad) return;
+              self.channels=[NSMutableDictionary dictionary]; self.calibrated=NO;
+              p.delegate=self;
+              [p discoverServices:@[[CBUUID UUIDWithString:@"00C5AF5D-1964-4E30-8F51-1956F96BD280"],[CBUUID UUIDWithString:@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD0"]]];
+          }
+          -(void)lost:(CBPeripheral *)p {
+              if(p!=self.pad) return;
+              if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
+              self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
+              [self scan];
+          }
+          -(void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
+              if(c==self.central) [self lost:p];
+          }
+          -(void)centralManager:(CBCentralManager *)c didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
+              if(c==self.central) [self lost:p];
+          }
+          -(void)peripheral:(CBPeripheral *)p didDiscoverServices:(NSError *)error {
+              if(!self.running || p!=self.pad) return;
+              if(error || !p.services.count) { [self.central cancelPeripheralConnection:p]; return; }
+              self.remainingServices=p.services.count;
+              for(CBService *s in p.services) [p discoverCharacteristics:nil forService:s];
+          }
+          -(void)peripheral:(CBPeripheral *)p didDiscoverCharacteristicsForService:(CBService *)s error:(NSError *)error {
+              if(!self.running || p!=self.pad) return;
+              for(CBCharacteristic *c in s.characteristics) self.channels[c.UUID.UUIDString.uppercaseString]=c;
+              if(--self.remainingServices>0) return;
+              CBCharacteristic *native=self.channels[@"7492866C-EC3E-4619-8258-32755FFCC0F8"];
+              if(!native) { [self.central cancelPeripheralConnection:p]; return; }
+              CBCharacteristic *enable=self.channels[@"00C5AF5D-1964-4E30-8F51-1956F96BD282"];
+              if(enable && (enable.properties & CBCharacteristicPropertyWrite)) {
+                  const uint8_t value[]={1,0}; [p writeValue:[NSData dataWithBytes:value length:sizeof(value)] forCharacteristic:enable type:CBCharacteristicWriteWithResponse];
+              }
+              [p setNotifyValue:YES forCharacteristic:native];
+              NSLog(@"Controller Lab: subscribed to native input");
+          }
+          -(void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
+              if(!self.running || p!=self.pad || error || ![c.UUID.UUIDString.uppercaseString isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) return;
+              SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) return;
+              self.lastReport=[NSDate date];
+              if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
+              if(!self.arrived) {
+                  uint32_t supported=PLAY_FLAG|BACK_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG|LB_FLAG|RB_FLAG|LS_CLK_FLAG|RS_CLK_FLAG|A_FLAG|B_FLAG|X_FLAG|Y_FLAG|SPECIAL_FLAG;
+                  if(LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,0)!=0) return;
+                  self.arrived=YES;
+                  NSLog(@"Controller Lab: controller reported to the host");
+              }
+              if(!self.calibrated) {
+                  // Leave both sticks untouched until connected; reject an obviously deflected axis.
+                  self.cx=abs((int)s.x[0]-2048)<400?s.x[0]:2048;
+                  self.cy=abs((int)s.x[1]-2048)<400?s.x[1]:2048;
+                  self.rx=abs((int)s.x[2]-2048)<400?s.x[2]:2048;
+                  self.ry=abs((int)s.x[3]-2048)<400?s.x[3]:2048;
+                  self.calibrated=YES;
+              }
+              self.neutralSent=NO;
+              LiSendMultiControllerEvent(0,1,SW2Buttons(s),(s.directions&32)?255:0,(s.face&32)?255:0,
+                  SW2Axis(s.x[0],self.cx),SW2Axis(s.x[1],self.cy),
+                  SW2Axis(s.x[2],self.rx),SW2Axis(s.x[3],self.ry));
+          }
+          @end
+
+          // Stream lifecycle entry points. Single experimental controller, player 1.
+          static CLSwitch2Stream *CLActiveSW2;
+          static void CLStartSwitch2(void) {
+              [CLActiveSW2 stop];
+              CLActiveSW2=[CLSwitch2Stream new]; [CLActiveSW2 start];
+          }
+          static void CLStopSwitch2(void) {
+              [CLActiveSW2 stop]; CLActiveSW2=nil;
+          }
+          CL_SOURCE_EOF
+          cat > apply_patch.py <<'CL_SOURCE_EOF'
+          from pathlib import Path
+          import plistlib
+          import re
+          root=Path("upstream")
+          view=root/"Limelight/ViewControllers/StreamFrameViewController.m"
+          s=view.read_text()
+          if "CLStartSwitch2();" in s:
+              raise SystemExit("Already patched")
+          def replace(pattern, replacement):
+              global s
+              s,n=re.subn(pattern,replacement,s,count=1)
+              if n != 1:
+                  raise SystemExit("Upstream changed: missing anchor " + pattern)
+          replace(r"(\[self->_controllerSupport\s+connectionEstablished\];)",r"\1\n        CLStartSwitch2();")
+          replace(r"(-\s*\(void\)\s*returnToMainFrame\s*\{)",r"\1\n    CLStopSwitch2();")
+          replace(r"(-\s*\(void\)\s*connectionTerminated:\s*\(int\)\s*errorCode\s*\{)",r"\1\n    dispatch_async(dispatch_get_main_queue(), ^{ CLStopSwitch2(); });")
+          view.write_text('#import "Switch2Streaming.inc"\n'+s)
+          plist=root/"Limelight/Limelight-Info.plist"
+          info=plistlib.loads(plist.read_bytes())
+          info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
+          info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
+          info["CFBundleDisplayName"]="Moonlight SW2"
+          plist.write_bytes(plistlib.dumps(info,sort_keys=False))
+          print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
+          CL_SOURCE_EOF
+          cat > decoder_test.c <<'CL_SOURCE_EOF'
+          #include "Switch2Decode.h"
+          #include <assert.h>
+          int main(void) {
+           uint8_t data[63]={0}; SW2Input s;
+           data[2]=0x21; data[3]=0x28; data[4]=1;
+           data[5]=0xbc;data[6]=0x3a;data[7]=0x12;data[9]=0xf0;data[10]=0xff;
+           assert(!SW2Decode(data,62,&s)); assert(SW2Decode(data,63,&s));
+           assert(s.x[0]==0xabc&&s.x[1]==0x123&&s.x[2]==0&&s.x[3]==4095);
+           assert(SW2Buttons(s)==(0x1000|0x0001|0x0400));
+           assert(SW2Axis(2048,2048)==0&&SW2Axis(4095,2048)==32767&&SW2Axis(0,2048)==-32767);
+          }
+          CL_SOURCE_EOF
+          cc -std=c99 -Wall -Wextra -Werror -I upstream/Limelight/ViewControllers decoder_test.c -o decoder_test
+          ./decoder_test
+          python3 apply_patch.py
+          cd upstream
+          git diff --check
+          python3 setup-deps.py
+          xcodebuild -version
+          xcodebuild -list -project Moonlight.xcodeproj
+          xcodebuild -project Moonlight.xcodeproj -scheme Moonlight -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/clbuild" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PRODUCT_BUNDLE_IDENTIFIER=com.controllerlab.moonlight.sw2 build
+          cd ..
+          mkdir -p release/Payload
+          APP="$(find "$RUNNER_TEMP/clbuild/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" -type d -print -quit)"
+          test -n "$APP"
+          /usr/libexec/PlistBuddy -c "Print :NSBluetoothAlwaysUsageDescription" "$APP/Info.plist"
+          ditto "$APP" "release/Payload/Moonlight SW2.app"
+          (cd release && zip -q -r "../Moonlight_SW2_unsigned.ipa" Payload)
+          unzip -tq Moonlight_SW2_unsigned.ipa
+          git -C upstream diff > moonlight-changes.patch
+          cp upstream/Limelight/ViewControllers/Switch2{Decode.h,Streaming.inc} .
+      - name: Upload unsigned IPA and source changes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moonlight-SW2
+          path: |
+            Moonlight_SW2_unsigned.ipa
+            upstream-revision.txt
+            moonlight-changes.patch
+            Switch2Decode.h
+            Switch2Streaming.inc
+          if-no-files-found: error
