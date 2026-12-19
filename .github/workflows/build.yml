@@ -253,6 +253,12 @@ jobs:
           if "UIHingeInteraction" in touch and n!=1:
               raise SystemExit("Cannot guard hinge interaction")
           stream.write_text(touch)
+          osc=root/"Limelight/Input/OnScreenControls.m"
+          layout=osc.read_text()
+          layout,n=re.subn(r"#if !TARGET_OS_TV(\s+if \(@available\(iOS 27\.1, \*\)\) \{\s+for \(UIViewReservedRegion)",r"#if !TARGET_OS_TV && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\1",layout,count=1)
+          if "UIViewReservedRegion" in layout and n!=1:
+              raise SystemExit("Cannot guard reserved display regions")
+          osc.write_text(layout)
           plist=root/"Limelight/Limelight-Info.plist"
           info=plistlib.loads(plist.read_bytes())
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
