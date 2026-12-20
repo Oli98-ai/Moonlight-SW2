@@ -72,6 +72,31 @@ jobs:
               return flags;
           }
 
+          // Common 0x05 BLE packet; no report-ID byte on GATT. The existing native 0x09 remains unchanged.
+          // Layout: https://github.com/ndeadly/switch2_controller_research/blob/master/hid_reports.md
+          // Motion scale: https://github.com/novakpetya/linux-switch2/blob/main/PROTOCOL.md
+          typedef struct { SW2Input input; int16_t gyro[3], accel[3]; uint32_t clock; } SW2Motion;
+          static inline int16_t SW2ReadS16(const uint8_t *b) {
+              uint16_t u=(uint16_t)b[0]|((uint16_t)b[1]<<8); return (int16_t)(u<32768?u:(int32_t)u-65536);
+          }
+          static inline int SW2DecodeCommon(const uint8_t *b, size_t n, SW2Motion *m) {
+              if(!b || !m || n!=63) return 0;
+              uint8_t native[63]={0};
+              native[2]=((b[4]&4)>>2)|((b[4]&8)>>2)|((b[4]&1)<<2)|((b[4]&2)<<2)|((b[4]&64)>>2)|((b[4]&128)>>2)|((b[5]&2)<<5)|((b[5]&4)<<5);
+              native[3]=(b[6]&15)==0?0:((b[6]&1)|((b[6]&4)>>1)|((b[6]&8)>>1)|((b[6]&2)<<2));
+              native[3]|=((b[6]&64)>>2)|((b[6]&128)>>2)|((b[5]&1)<<6)|((b[5]&8)<<4);
+              native[4]=((b[5]&16)>>4)|((b[5]&32)>>4)|((b[7]&3)<<2)|((b[5]&64)>>2);
+              for(int i=0;i<6;i++) native[5+i]=b[10+i];
+              SW2Decode(native,63,&m->input);
+              for(int i=0;i<3;i++) { m->gyro[i]=SW2ReadS16(b+54+2*i); m->accel[i]=SW2ReadS16(b+48+2*i); }
+              m->clock=(uint32_t)b[42]|((uint32_t)b[43]<<8)|((uint32_t)b[44]<<16)|((uint32_t)b[45]<<24);
+              return 1;
+          }
+          static inline uint32_t SW2Physical(SW2Input s) { return s.face|((uint32_t)s.directions<<8)|((uint32_t)s.extra<<16); }
+          static inline uint32_t SW2Binding(unsigned index) {
+              static const uint32_t masks[]={0x2000,0x20,0x1000,0x10,0x80000,0x40000,2,1,8,4,0x8000,128,64,0x4000,0x800,0x100,0x400,0x200,0x10000,0x20000,0x100000};
+              return index<sizeof(masks)/sizeof(*masks)?masks[index]:0;
+          }
           // Experimental SW2 native BLE rumble (33 byte, dual actuator).
           // Protocol research: https://github.com/ndeadly/switch2_controller_research
           static inline unsigned SW2RumbleAmp(uint16_t input, unsigned percent) {
@@ -229,6 +254,22 @@ jobs:
           @property(nonatomic) int cy;
           @property(nonatomic) int rx;
           @property(nonatomic) int ry;
+          @property(nonatomic) BOOL gyroEnabled, gyroToggleActive, gyroConsume, gyroArmed, gyroCalibrated, gyroCalibrating, gyroHaveClock, gyroInvertX, gyroInvertY;
+          @property(nonatomic) NSInteger gyroMode, gyroOutput, gyroHold, gyroToggle, gyroAxisX, gyroAxisY;
+          @property(nonatomic) float gyroGainX, gyroGainY, gyroSmooth, gyroDead;
+          @property(nonatomic) uint32_t gyroPrevious, gyroClock;
+          @property(nonatomic) NSUInteger gyroPackets, gyroCalCount, gyroCommonReports, gyroProbe;
+          @property(nonatomic) NSTimeInterval gyroLast, gyroCalStart, gyroNativeLast, gyroCalLast;
+          @property(nonatomic) double gyroRawX, gyroRawY, gyroRawZ, gyroBiasX, gyroBiasY, gyroBiasZ, gyroSumX, gyroSumY, gyroSumZ, gyroFilterX, gyroFilterY, gyroFracX, gyroFracY;
+          @property(nonatomic,strong) UILabel *gyroStatus, *gyroSettingsLabel;
+          @property(nonatomic,strong) UIButton *gyroModeButton, *gyroOutputButton, *gyroHoldButton, *gyroToggleButton, *gyroAxisXButton, *gyroAxisYButton;
+          -(void)configureGyro;
+          -(void)refreshGyro;
+          -(void)resetGyroMotion;
+          -(void)buildGyro:(UIStackView *)stack;
+          -(void)gyroTick:(SW2Input)input rightX:(int16_t *)rx rightY:(int16_t *)ry;
+          -(void)acceptGyro:(SW2Motion)m;
+          -(BOOL)cycleGyro:(UIButton *)b direction:(int)delta;
           -(void)start;
           -(void)closeOverlay;
           -(void)openDiagnostics;
@@ -306,6 +347,7 @@ jobs:
           }
           -(void)refreshOverlay {
               if(!self.overlay) return;
+              [self refreshGyro];
               BOOL fresh=self.reports>0 && self.lastReport && -[self.lastReport timeIntervalSinceNow]<1;
               self.summaryStatus.text=fresh?@"● Controller verbunden":(self.status ?: @"Controller nicht verbunden");
               self.summaryStatus.textColor=fresh?[UIColor colorWithRed:.36 green:.87 blue:.65 alpha:1]:[UIColor colorWithRed:.72 green:.79 blue:.87 alpha:1];
@@ -335,6 +377,7 @@ jobs:
               self.optimizeSwitch=nil; self.adaptiveSwitch=nil; self.codecButton=nil; self.adaptiveLabel=nil;
               self.gameRumbleSwitch=nil; self.gameRumbleLabel=nil; self.rumbleModeButton=nil; self.rumbleStrengthLabel=nil;
               self.badge.hidden=NO; self.lockedUntilNeutral=YES;
+              [self resetGyroMotion]; self.gyroStatus=nil; self.gyroSettingsLabel=nil; self.gyroModeButton=nil; self.gyroOutputButton=nil; self.gyroHoldButton=nil; self.gyroToggleButton=nil; self.gyroAxisXButton=nil; self.gyroAxisYButton=nil;
           }
           -(void)overlayReconnect { [self start]; [self openDiagnostics]; }
           -(void)overlayCalibrate {
@@ -585,6 +628,176 @@ jobs:
               [stack addArrangedSubview:[self overlayButton:@"Übernehmen & neu verbinden" action:@selector(leaveForQuality)]];
               [self refreshQuality];
           }
+          -(NSArray<NSString *> *)gyroNames { return @[@"ZL",@"ZR",@"L",@"R",@"GL",@"GR",@"A",@"B",@"X",@"Y",@"L3",@"R3",@"+",@"−",@"↑",@"↓",@"←",@"→",@"Home",@"Capture",@"C"]; }
+          -(void)resetGyroMotion {
+              self.gyroToggleActive=NO; self.gyroArmed=NO; self.gyroPrevious=0;
+              self.gyroFilterX=0; self.gyroFilterY=0; self.gyroFracX=0; self.gyroFracY=0; self.gyroCalibrating=NO;
+          }
+          -(void)configureGyro {
+              [self resetGyroMotion]; self.gyroHaveClock=NO; self.gyroCalibrated=NO; self.gyroLast=0; self.gyroPackets=0; self.gyroCommonReports=0; self.gyroProbe++;
+              CBCharacteristic *common=self.channels[@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD2"];
+              CBCharacteristic *native=self.channels[@"7492866C-EC3E-4619-8258-32755FFCC0F8"];
+              if(!self.pad || self.menuOnly) return;
+              if(self.gyroEnabled && common) {
+                  [self.pad setNotifyValue:YES forCharacteristic:common];
+                  const uint8_t mask1[]={0x0c,0x91,1,2,0,4,0,0,0x27,0,0,0};
+                  const uint8_t mask2[]={0x0c,0x91,1,4,0,4,0,0,0x27,0,0,0};
+                  [self writeBytes:mask1 length:sizeof(mask1) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
+                  NSUInteger g=self.generation; __weak CLSwitch2Stream *weakSelf=self;
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                      CLSwitch2Stream *ss=weakSelf; if(ss && ss.gyroEnabled && ss.generation==g) [ss writeBytes:mask2 length:sizeof(mask2) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
+                  });
+                  [self note:@"Gyro: gemeinsamer BLE-Kanal abonniert"];
+                  // Some firmwares allow only one notification stream. Try the common stream alone,
+                  // then restore the native stream if no complete common packet arrives.
+                  NSUInteger probe=self.gyroProbe;
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                      CLSwitch2Stream *ss=weakSelf;
+                      if(!ss || !ss.gyroEnabled || ss.generation!=g || ss.gyroProbe!=probe || ss.gyroCommonReports) return;
+                      [ss note:@"Gyro: teste 0x05 ohne nativen Kanal"];
+                      [ss.pad setNotifyValue:NO forCharacteristic:native]; [ss.pad setNotifyValue:NO forCharacteristic:common];
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                          CLSwitch2Stream *tt=weakSelf; if(tt && tt.gyroEnabled && tt.generation==g && tt.gyroProbe==probe) [tt.pad setNotifyValue:YES forCharacteristic:common];
+                      });
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                          CLSwitch2Stream *tt=weakSelf;
+                          if(!tt || !tt.gyroEnabled || tt.generation!=g || tt.gyroProbe!=probe || tt.gyroCommonReports) return;
+                          [tt.pad setNotifyValue:NO forCharacteristic:common]; [tt.pad setNotifyValue:YES forCharacteristic:native];
+                          [tt note:@"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden."];
+                      });
+                  });
+              } else {
+                  if(common && common.isNotifying) [self.pad setNotifyValue:NO forCharacteristic:common];
+                  if(native) { [self.pad setNotifyValue:NO forCharacteristic:native];
+                      NSUInteger g=self.generation; __weak CLSwitch2Stream *weakSelf=self;
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ CLSwitch2Stream *ss=weakSelf; if(ss && !ss.gyroEnabled && ss.generation==g) [ss.pad setNotifyValue:YES forCharacteristic:native]; });
+                  }
+                  if(self.gyroEnabled && !common) [self note:@"Gyro: gemeinsamer Kanal fehlt"];
+              }
+              [self refreshGyro];
+          }
+          -(void)toggleGyro:(UISwitch *)sender { self.gyroEnabled=sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2GyroEnabled"]; [self configureGyro]; }
+          -(void)calibrateGyro {
+              if(!self.gyroEnabled || !self.gyroLast || NSProcessInfo.processInfo.systemUptime-self.gyroLast>.5) { [self note:@"Gyro: erst Sensordaten empfangen"]; return; }
+              [self resetGyroMotion]; self.gyroCalibrated=NO; self.gyroCalibrating=YES; self.gyroCalCount=0; self.gyroSumX=0; self.gyroSumY=0; self.gyroSumZ=0;
+              self.gyroCalStart=NSProcessInfo.processInfo.systemUptime; [self refreshGyro];
+          }
+          -(void)acceptGyro:(SW2Motion)m {
+              if(!self.gyroEnabled) return;
+              if(self.gyroHaveClock && self.gyroClock==m.clock) return;
+              self.gyroClock=m.clock; self.gyroHaveClock=YES;
+              if(!m.accel[0] && !m.accel[1] && !m.accel[2] && !m.gyro[0] && !m.gyro[1] && !m.gyro[2]) return;
+              NSTimeInterval now=NSProcessInfo.processInfo.systemUptime; self.gyroLast=now; self.gyroPackets++;
+              const double scale=40.0/32767.0*180.0/3.141592653589793;
+              self.gyroRawX=m.gyro[0]*scale; self.gyroRawY=m.gyro[1]*scale; self.gyroRawZ=m.gyro[2]*scale;
+              if(self.gyroCalibrating) {
+                  if(fabs(self.gyroRawX)>15 || fabs(self.gyroRawY)>15 || fabs(self.gyroRawZ)>15) { self.gyroCalStart=now; self.gyroCalCount=0; self.gyroSumX=0; self.gyroSumY=0; self.gyroSumZ=0; return; }
+                  self.gyroSumX+=self.gyroRawX; self.gyroSumY+=self.gyroRawY; self.gyroSumZ+=self.gyroRawZ; self.gyroCalCount++;
+                  if(now-self.gyroCalStart>=1.5 && self.gyroCalCount>=10) {
+                      self.gyroBiasX=self.gyroSumX/self.gyroCalCount; self.gyroBiasY=self.gyroSumY/self.gyroCalCount; self.gyroBiasZ=self.gyroSumZ/self.gyroCalCount;
+                      self.gyroCalibrating=NO; self.gyroCalibrated=YES; [self note:@"Gyro: Ruhekalibrierung OK"];
+                  }
+              }
+          }
+          -(void)gyroTick:(SW2Input)input rightX:(int16_t *)rx rightY:(int16_t *)ry {
+              NSTimeInterval now=NSProcessInfo.processInfo.systemUptime, dt=now-self.gyroCalLast; self.gyroCalLast=now;
+              uint32_t physical=SW2Physical(input), hold=SW2Binding((unsigned)self.gyroHold), toggle=SW2Binding((unsigned)self.gyroToggle);
+              if(!self.gyroEnabled || !self.gyroCalibrated || now-self.gyroLast>.15) { [self resetGyroMotion]; return; }
+              if(!self.gyroArmed) { self.gyroPrevious=physical; if(!(physical&(hold|toggle))) self.gyroArmed=YES; return; }
+              if(self.gyroMode==1 && (physical&toggle) && !(self.gyroPrevious&toggle)) self.gyroToggleActive=!self.gyroToggleActive;
+              self.gyroPrevious=physical;
+              BOOL active=self.gyroMode==2 || (self.gyroMode==0 && (physical&hold)) || (self.gyroMode==1 && self.gyroToggleActive);
+              if(!active || dt<=0 || dt>.1) { self.gyroFilterX=0; self.gyroFilterY=0; self.gyroFracX=0; self.gyroFracY=0; return; }
+              double axes[]={self.gyroRawX-self.gyroBiasX,self.gyroRawY-self.gyroBiasY,self.gyroRawZ-self.gyroBiasZ};
+              double x=axes[self.gyroAxisX], y=axes[self.gyroAxisY];
+              x=fabs(x)<self.gyroDead?0:x; y=fabs(y)<self.gyroDead?0:y;
+              x*=self.gyroInvertX?-self.gyroGainX:self.gyroGainX; y*=self.gyroInvertY?-self.gyroGainY:self.gyroGainY;
+              double a=1-self.gyroSmooth; self.gyroFilterX+=a*(x-self.gyroFilterX); self.gyroFilterY+=a*(y-self.gyroFilterY);
+              if(self.gyroOutput==0) {
+                  self.gyroFracX+=self.gyroFilterX*dt*12; self.gyroFracY+=self.gyroFilterY*dt*12;
+                  int dx=(int)fmax(-500,fmin(500,trunc(self.gyroFracX))), dy=(int)fmax(-500,fmin(500,trunc(self.gyroFracY)));
+                  self.gyroFracX-=dx; self.gyroFracY-=dy; if(dx||dy) LiSendMouseMoveEvent((short)dx,(short)dy);
+              } else {
+                  *rx=(int16_t)fmax(-32767,fmin(32767,*rx+self.gyroFilterX*180));
+                  *ry=(int16_t)fmax(-32767,fmin(32767,*ry-self.gyroFilterY*180));
+              }
+          }
+          -(void)refreshGyro {
+              BOOL fresh=self.gyroLast>0 && NSProcessInfo.processInfo.systemUptime-self.gyroLast<.5;
+              NSString *status=!self.gyroEnabled?@"Aus":(!fresh?@"Warte auf 0x05-Sensordaten":(self.gyroCalibrating?@"Still halten – Kalibrierung…":(self.gyroCalibrated?@"Bereit":@"Sensordaten vorhanden · bitte kalibrieren")));
+              self.gyroStatus.text=[NSString stringWithFormat:@"%@ · %lu IMU-Samples
+          X %+.1f  Y %+.1f  Z %+.1f °/s",status,(unsigned long)self.gyroPackets,(unsigned long)self.gyroCommonReports,self.gyroRawX,self.gyroRawY,self.gyroRawZ];
+              self.gyroSettingsLabel.text=[NSString stringWithFormat:@"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s",self.gyroGainX,self.gyroGainY,self.gyroSmooth*100,self.gyroDead];
+              [self.gyroModeButton setTitle:[@"Aktivierung: " stringByAppendingString:@[@"Halten",@"Umschalten",@"Immer an"][self.gyroMode]] forState:UIControlStateNormal];
+              [self.gyroOutputButton setTitle:self.gyroOutput?@"Ausgabe: Analogstick":@"Ausgabe: Maus" forState:UIControlStateNormal];
+              [self.gyroHoldButton setTitle:[@"Halten: " stringByAppendingString:[self gyroNames][self.gyroHold]] forState:UIControlStateNormal];
+              [self.gyroToggleButton setTitle:[@"Umschalten: " stringByAppendingString:[self gyroNames][self.gyroToggle]] forState:UIControlStateNormal];
+              [self.gyroAxisXButton setTitle:[NSString stringWithFormat:@"Horizontal: %@",@[@"X",@"Y",@"Z"][self.gyroAxisX]] forState:UIControlStateNormal];
+              [self.gyroAxisYButton setTitle:[NSString stringWithFormat:@"Vertikal: %@",@[@"X",@"Y",@"Z"][self.gyroAxisY]] forState:UIControlStateNormal];
+          }
+          -(void)saveGyro {
+              [NSUserDefaults.standardUserDefaults setObject:@{@"mode":@(self.gyroMode),@"output":@(self.gyroOutput),@"hold":@(self.gyroHold),@"toggle":@(self.gyroToggle),@"consume":@(self.gyroConsume),@"gainX":@(self.gyroGainX),@"gainY":@(self.gyroGainY),@"smooth":@(self.gyroSmooth),@"dead":@(self.gyroDead),@"axisX":@(self.gyroAxisX),@"axisY":@(self.gyroAxisY),@"invertX":@(self.gyroInvertX),@"invertY":@(self.gyroInvertY)} forKey:@"CLSW2GyroSettings"];
+              [self resetGyroMotion]; [self refreshGyro];
+          }
+          -(BOOL)cycleGyro:(UIButton *)b direction:(int)delta {
+              if(b==self.gyroModeButton) self.gyroMode=(self.gyroMode+delta+3)%3;
+              else if(b==self.gyroOutputButton) self.gyroOutput=(self.gyroOutput+delta+2)%2;
+              else if(b==self.gyroHoldButton) self.gyroHold=(self.gyroHold+delta+21)%21;
+              else if(b==self.gyroToggleButton) self.gyroToggle=(self.gyroToggle+delta+21)%21;
+              else if(b==self.gyroAxisXButton) self.gyroAxisX=(self.gyroAxisX+delta+3)%3;
+              else if(b==self.gyroAxisYButton) self.gyroAxisY=(self.gyroAxisY+delta+3)%3;
+              else return NO;
+              [self saveGyro]; return YES;
+          }
+          -(void)gyroChoice:(UIButton *)sender { [self cycleGyro:sender direction:1]; }
+          -(void)gyroSlider:(UISlider *)sender {
+              if(sender.tag==81) self.gyroGainX=sender.value;
+              else if(sender.tag==82) self.gyroGainY=sender.value;
+              else if(sender.tag==83) self.gyroSmooth=sender.value;
+              else self.gyroDead=sender.value;
+              [self saveGyro];
+          }
+          -(void)gyroOption:(UISwitch *)sender {
+              if(sender.tag==85) self.gyroConsume=sender.on;
+              else if(sender.tag==86) self.gyroInvertX=sender.on;
+              else self.gyroInvertY=sender.on;
+              [self saveGyro];
+          }
+          -(void)buildGyro:(UIStackView *)stack {
+              [stack addArrangedSubview:[self overlayLabel:@"GYRO-AIMING · EXPERIMENTELL" size:12 strong:YES]];
+              UISwitch *enabled=[UISwitch new]; enabled.on=self.gyroEnabled; [enabled addTarget:self action:@selector(toggleGyro:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:[self switchRow:@"Gyroskop aktivieren" control:enabled]];
+              self.gyroStatus=[self overlayLabel:@"" size:14 strong:NO]; self.gyroStatus.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.gyroStatus];
+              [stack addArrangedSubview:[self overlayButton:@"Gyro kalibrieren (still halten)" action:@selector(calibrateGyro)]];
+              self.gyroModeButton=[self overlayButton:@"" action:@selector(gyroChoice:)]; self.gyroOutputButton=[self overlayButton:@"" action:@selector(gyroChoice:)];
+              [stack addArrangedSubview:[self buttonRow:@[self.gyroModeButton,self.gyroOutputButton]]];
+              self.gyroHoldButton=[self overlayButton:@"" action:@selector(gyroChoice:)]; self.gyroToggleButton=[self overlayButton:@"" action:@selector(gyroChoice:)];
+              [stack addArrangedSubview:[self buttonRow:@[self.gyroHoldButton,self.gyroToggleButton]]];
+              if(@available(iOS 14.0,*)) {
+                  __weak CLSwitch2Stream *weakSelf=self;
+                  for(NSInteger j=0;j<2;j++) {
+                      NSMutableArray *options=[NSMutableArray array]; NSArray *names=[self gyroNames];
+                      for(NSInteger i=0;i<(NSInteger)names.count;i++) {
+                          [options addObject:[UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *action){
+                              CLSwitch2Stream *ss=weakSelf; if(!ss) return;
+                              if(j==0) ss.gyroHold=i; else ss.gyroToggle=i; [ss saveGyro];
+                          }]];
+                      }
+                      UIButton *b=j==0?self.gyroHoldButton:self.gyroToggleButton;
+                      b.menu=[UIMenu menuWithTitle:j==0?@"Halten-Taste":@"Umschalt-Taste" children:options]; b.showsMenuAsPrimaryAction=YES;
+                  }
+              }
+              [stack addArrangedSubview:[self overlayLabel:@"Taste im Menü auswählen. GL + GR bleibt für das Overlay reserviert." size:13 strong:NO]];
+              self.gyroAxisXButton=[self overlayButton:@"" action:@selector(gyroChoice:)]; self.gyroAxisYButton=[self overlayButton:@"" action:@selector(gyroChoice:)];
+              [stack addArrangedSubview:[self buttonRow:@[self.gyroAxisXButton,self.gyroAxisYButton]]];
+              self.gyroSettingsLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.gyroSettingsLabel];
+              NSArray *names=@[@"Empfindlichkeit horizontal",@"Empfindlichkeit vertikal",@"Glättung",@"Totzone"];
+              float vals[]={self.gyroGainX,self.gyroGainY,self.gyroSmooth,self.gyroDead};
+              for(NSInteger i=0;i<4;i++) { [stack addArrangedSubview:[self overlayLabel:names[i] size:13 strong:NO]]; UISlider *v=[UISlider new]; v.tag=81+i; v.minimumValue=i<2?.1:0; v.maximumValue=i<2?3:(i==2?.9:10); v.value=vals[i]; [v addTarget:self action:@selector(gyroSlider:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:v]; }
+              NSArray *opts=@[@"Aktivierungstaste nicht ans Spiel senden",@"Horizontal umkehren",@"Vertikal umkehren"];
+              BOOL states[]={self.gyroConsume,self.gyroInvertX,self.gyroInvertY};
+              for(NSInteger i=0;i<3;i++) { UISwitch *v=[UISwitch new]; v.tag=85+i; v.on=states[i]; [v addTarget:self action:@selector(gyroOption:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:[self switchRow:opts[i] control:v]]; }
+              [self refreshGyro];
+          }
           -(void)buildStats:(UIStackView *)stack {
               [stack addArrangedSubview:[self overlayLabel:@"LIVE-STATISTIK" size:12 strong:YES]];
               self.overlayStats=[self overlayLabel:@"" size:13 strong:NO]; self.overlayStats.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
@@ -667,6 +880,7 @@ jobs:
               [self.panelScroll setContentOffset:CGPointZero animated:NO];
           }
           -(void)cycle:(UIButton *)b direction:(int)delta {
+              if([self cycleGyro:b direction:delta]) return;
               NSArray *choices=nil; NSString *key=nil; id old=nil;
               if(b==self.resolutionButton) {
                   choices=@[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]];
@@ -718,6 +932,7 @@ jobs:
           }
           -(void)openDiagnostics {
               if(!self.running || self.overlay || !self.host.view) return;
+              [self resetGyroMotion];
               if(self.arrived) LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
               [self stopGameRumble]; self.neutralSent=YES; self.badge.hidden=YES;
               UIView *view=self.host.view; UIView *shade=[UIView new]; self.overlay=shade;
@@ -812,6 +1027,7 @@ jobs:
               UISlider *gain=[UISlider new]; gain.minimumValue=.5; gain.maximumValue=1.5; gain.value=self.gain; [gain addTarget:self action:@selector(changeGain:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:gain];
               [stack addArrangedSubview:[self overlayButton:@"Standardwerte" action:@selector(overlayDefaults)]];
               [self buildMapping:stack];
+              [self buildGyro:stack];
               stack=diagnose;
               [stack addArrangedSubview:[self overlayLabel:@"DIAGNOSE" size:12 strong:YES]];
               self.overlayLog=[self overlayLabel:@"" size:12 strong:NO]; self.overlayLog.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.overlayLog];
@@ -864,6 +1080,15 @@ jobs:
               for(NSString *key in initial) if(!self.quality[key]) self.quality[key]=initial[key];
               self.mapping=[[defaults dictionaryForKey:@"CLSW2Mapping"] mutableCopy] ?: [NSMutableDictionary dictionary];
               self.mapSource=0; self.comboHeld=NO;
+              NSDictionary *gyro=[defaults dictionaryForKey:@"CLSW2GyroSettings"] ?: @{};
+              self.gyroEnabled=!self.menuOnly && [defaults boolForKey:@"CLSW2GyroEnabled"];
+              self.gyroMode=MAX(0,MIN(2,[gyro[@"mode"] integerValue])); self.gyroOutput=MAX(0,MIN(1,[gyro[@"output"] integerValue]));
+              self.gyroHold=MAX(0,MIN(20,[gyro[@"hold"] integerValue])); self.gyroToggle=MAX(0,MIN(20,[(gyro[@"toggle"] ?: @5) integerValue]));
+              self.gyroAxisX=MAX(0,MIN(2,[(gyro[@"axisX"] ?: @2) integerValue])); self.gyroAxisY=MAX(0,MIN(2,[gyro[@"axisY"] integerValue]));
+              self.gyroGainX=fmaxf(.1,fminf(3,[(gyro[@"gainX"] ?: @1) floatValue])); self.gyroGainY=fmaxf(.1,fminf(3,[(gyro[@"gainY"] ?: @1) floatValue]));
+              self.gyroSmooth=fmaxf(0,fminf(.9,[(gyro[@"smooth"] ?: @.15) floatValue])); self.gyroDead=fmaxf(0,fminf(10,[(gyro[@"dead"] ?: @2) floatValue]));
+              self.gyroConsume=[gyro[@"consume"] boolValue]; self.gyroInvertX=[gyro[@"invertX"] boolValue]; self.gyroInvertY=[gyro[@"invertY"] boolValue];
+              self.gyroNativeLast=0; self.gyroLast=0; self.gyroHaveClock=NO; self.gyroCalibrated=NO; self.gyroPackets=0; [self resetGyroMotion];
               self.deadZone=[defaults objectForKey:@"CLSW2DeadZone"]?MAX(0,MIN(450,[defaults integerForKey:@"CLSW2DeadZone"])):160;
               self.gain=[defaults objectForKey:@"CLSW2Gain"]?fmaxf(.5,fminf(1.5,[defaults floatForKey:@"CLSW2Gain"])):1; self.lockedUntilNeutral=NO;
               if(!self.menuOnly) [self installBadge]; self.menuArmed=NO; self.uiHeld=0; [self show:@"Bluetooth startet"];
@@ -894,6 +1119,7 @@ jobs:
                       !s.lastReport || -[s.lastReport timeIntervalSinceNow]>0.35)) {
                       LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
                       s.neutralSent=YES;
+                      [s resetGyroMotion];
                   }
               }];
           }
@@ -953,6 +1179,7 @@ jobs:
           -(void)lost:(CBPeripheral *)p {
               if(p!=self.pad) return;
               self.menuArmed=NO; self.uiHeld=0;
+              self.gyroNativeLast=0; self.gyroLast=0; self.gyroHaveClock=NO; self.gyroCalibrated=NO; self.gyroPackets=0; [self resetGyroMotion];
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
               self.nativeActive=NO; self.gameLow=0; self.gameHigh=0; self.testUntil=0; self.rumbleSeq=0; self.lastNativeSend=0; self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.gameSampleActive=NO; self.lastGameSample=nil; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
               [self scan];
@@ -998,11 +1225,22 @@ jobs:
               if(p==self.pad) [self note:[NSString stringWithFormat:@"Write %@: %@",c.UUID.UUIDString,error.localizedDescription ?: @"OK"]];
           }
           -(void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
-              if(!self.running || p!=self.pad || error || ![c.UUID.UUIDString.uppercaseString isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) return;
-              SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
+              if(!self.running || p!=self.pad || error) return;
+              NSString *uuid=c.UUID.UUIDString.uppercaseString; SW2Input s;
+              if([uuid isEqualToString:@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD2"]) {
+                  if(!self.gyroEnabled || self.menuOnly) return;
+                  SW2Motion m; if(!SW2DecodeCommon(c.value.bytes,c.value.length,&m)) return;
+                  self.gyroCommonReports++; [self acceptGyro:m];
+                  if(self.gyroNativeLast && NSProcessInfo.processInfo.systemUptime-self.gyroNativeLast<.12) return;
+                  s=m.input;
+              } else if([uuid isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) {
+                  if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
+                  self.gyroNativeLast=NSProcessInfo.processInfo.systemUptime;
+              } else return;
               self.latest=s; self.reports++; if(self.reports==1) {
                   [NSUserDefaults.standardUserDefaults setObject:p.identifier.UUIDString forKey:@"CLSW2PeripheralID"];
                   [self show:self.menuOnly?@"Controller verbunden":@"Eingaben empfangen"];
+                  if(self.gyroEnabled && !self.menuOnly) [self configureGyro];
               }
               self.lastReport=[NSDate date];
               if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
@@ -1038,9 +1276,14 @@ jobs:
                   if(!neutral) return; self.lockedUntilNeutral=NO;
               }
               self.neutralSent=NO;
+              int16_t rx=[self axis:s.x[2] center:self.rx], ry=[self axis:s.x[3] center:self.ry];
+              [self gyroTick:s rightX:&rx rightY:&ry];
+              if(self.gyroEnabled && self.gyroConsume && self.gyroCalibrated && self.gyroArmed && NSProcessInfo.processInfo.systemUptime-self.gyroLast<.15 && self.gyroMode!=2) {
+                  uint32_t mask=SW2Binding((unsigned)(self.gyroMode==0?self.gyroHold:self.gyroToggle));
+                  s.face&=~(uint8_t)mask; s.directions&=~(uint8_t)(mask>>8); s.extra&=~(uint8_t)(mask>>16);
+              }
               LiSendMultiControllerEvent(0,1,[self mappedButtons:s],(s.directions&32)?255:0,(s.face&32)?255:0,
-                  [self axis:s.x[0] center:self.cx],[self axis:s.x[1] center:self.cy],
-                  [self axis:s.x[2] center:self.rx],[self axis:s.x[3] center:self.ry]);
+                  [self axis:s.x[0] center:self.cx],[self axis:s.x[1] center:self.cy],rx,ry);
           }
           @end
 
@@ -1149,7 +1392,7 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="7"
+          info["CFBundleVersion"]="8"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -1176,6 +1419,14 @@ jobs:
            assert(s.x[0]==0xabc&&s.x[1]==0x123&&s.x[2]==0&&s.x[3]==4095);
            assert(SW2Buttons(s)==(0x1000|0x0001|0x0400));
            assert(SW2Axis(2048,2048)==0&&SW2Axis(4095,2048)==32767&&SW2Axis(0,2048)==-32767);
+           uint8_t common[63]={0}; SW2Motion m;
+           common[4]=0xc4; common[5]=0x1f; common[6]=0xc2; common[7]=3; common[10]=0xbc; common[11]=0x3a; common[12]=0x12;
+           common[54]=0x00; common[55]=0x80; common[56]=0xff; common[57]=0x7f; common[58]=0xff; common[59]=0xff; common[42]=7;
+           assert(!SW2DecodeCommon(common,62,&m)); assert(SW2DecodeCommon(common,63,&m));
+           assert(m.input.face==0xf1 && m.input.directions==0xf8 && m.input.extra==0x0d);
+           assert(m.input.x[0]==0xabc && m.input.x[1]==0x123);
+           assert(m.gyro[0]==-32768 && m.gyro[1]==32767 && m.gyro[2]==-1 && m.clock==7);
+           assert(SW2Binding(0)==0x2000 && SW2Binding(5)==0x40000 && SW2Binding(20)==0x100000);
           }
           CL_SOURCE_EOF
           cc -std=c99 -Wall -Wextra -Werror -I upstream/Limelight/ViewControllers decoder_test.c -o decoder_test
@@ -1200,7 +1451,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v7
+          name: Moonlight-SW2-v8
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
