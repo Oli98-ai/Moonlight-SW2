@@ -159,6 +159,169 @@ jobs:
           #include <math.h>
           #include "Switch2Decode.h"
 
+          // SW2 interface language, independent of the iOS language. English by default.
+          BOOL CLGerman(void) { return [[NSUserDefaults.standardUserDefaults stringForKey:@"CLSW2Language"] isEqualToString:@"de"]; }
+          void CLSetGerman(BOOL german) { [NSUserDefaults.standardUserDefaults setObject:german?@"de":@"en" forKey:@"CLSW2Language"]; }
+          NSString *CLText(NSString *value) {
+              if(!value) return nil;
+              static NSDictionary<NSString *,NSString *> *en, *de;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{
+                  en=@{
+                  @"Moonlight Overlay öffnen": @"Open Moonlight overlay",
+                  @"● Controller verbunden": @"● Controller connected",
+                  @"Controller nicht verbunden": @"Controller disconnected",
+                  @"%@  ·  %lu Pakete": @"%@  ·  %lu packets",
+                  @"Nicht verbunden": @"Not connected",
+                  @"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X": @"LEFT  %u / %u     RIGHT  %u / %u\nButtons: %02X %02X %02X",
+                  @"Noch keine aktuellen Eingaben. SYNC am Controller halten.": @"No recent input. Hold SYNC on your controller.",
+                  @"Noch keine Stream-Statistik verfügbar.": @"No stream statistics yet.",
+                  @"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@": @"Rumble: %lu events · %lu native TX · %lu presets\n%@",
+                  @"Nativer BLE-Kanal verfügbar": @"Native BLE channel available",
+                  @"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback": @"Native BLE channel unavailable; preset fallback",
+                  @"Noch keine Diagnose.": @"No diagnostics yet.",
+                  @"Kalibrierung: keine aktuellen Eingaben": @"Calibration: no recent input",
+                  @"Kalibrierung: Sticks zuerst loslassen": @"Calibration: release both sticks first",
+                  @"Stick-Mittelpunkte neu kalibriert": @"Stick centers recalibrated",
+                  @"HD · Kompatibilitätsmodus": @"HD · Compatibility mode",
+                  @"Vibrationsstärke · %ld %%": @"Vibration strength · %ld %%",
+                  @"Vibration: erst Controller verbinden": @"Rumble: connect controller first",
+                  @"Vibration: Stärke ist 0": @"Rumble: strength is 0",
+                  @"HD-Test: links, dann rechts": @"HD test: left, then right",
+                  @"%@\nPakete: %lu\n%@": @"%@\nPackets: %lu\n%@",
+                  @"Diagnose in Zwischenablage kopiert": @"Diagnostics copied to clipboard",
+                  @"Stick-Totzone · %ld": @"Stick deadzone · %ld",
+                  @"Empfindlichkeit · %.0f %%": @"Sensitivity · %.0f %%",
+                  @"Standardwerte wiederhergestellt": @"Defaults restored",
+                  @"Codec: HEVC bevorzugt": @"Codec: Prefer HEVC",
+                  @"Codec: Moonlight-Standard": @"Codec: Moonlight default",
+                  @"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.": @"If network issues persist, the bitrate can be reduced for the next stream.",
+                  @"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@": @"Active stream: %d × %d · %d FPS · %.1f Mbit/s\n%@",
+                  @"Auswahl gespeichert – gilt beim nächsten Stream.": @"Selection saved – applies to the next stream.",
+                  @"Moonlight-Standardwerte beim nächsten Stream.": @"Moonlight defaults for the next stream.",
+                  @"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.": @"Moonlight reports a weak connection. Quality can be reduced.",
+                  @"Verbindung stabil. Keine Anpassung erforderlich.": @"Connection stable. No adjustment needed.",
+                  @"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt.": @"Weak network: %d Mbit/s saved for the next stream. Reconnect when ready.",
+                  @"STREAM-QUALITÄT": @"STREAM QUALITY",
+                  @"Eigene Qualität verwenden": @"Use custom quality",
+                  @"Sparsam": @"Data saver",
+                  @"Ausgewogen": @"Balanced",
+                  @"Heimnetz": @"Home network",
+                  @"iPad nativ · 35 Mbit/s": @"Native iPad · 35 Mbit/s",
+                  @"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen.": @"4:3 resolutions require a compatible PC or virtual display. Select the same resolution in the game if needed.",
+                  @"Auflösung": @"Resolution",
+                  @"iPad nativ · ": @"Native iPad · ",
+                  @"Bildrate": @"Frame rate",
+                  @"Moonlight-Standard": @"Moonlight default",
+                  @"HEVC bevorzugen (H.264-Fallback)": @"Prefer HEVC (H.264 fallback)",
+                  @"Video-Codec für nächsten Stream": @"Video codec for next stream",
+                  @"PC-Auflösung anpassen": @"Adjust PC resolution",
+                  @"Netz-Automatik (nächster Stream)": @"Network auto-adjust (next stream)",
+                  @"Ton auch am PC abspielen": @"Play audio on PC too",
+                  @"Übernehmen & neu verbinden": @"Apply & reconnect",
+                  @"Gyro: gemeinsamer BLE-Kanal abonniert": @"Gyro: subscribed to shared BLE channel",
+                  @"Gyro: teste 0x05 ohne nativen Kanal": @"Gyro: testing 0x05 without native channel",
+                  @"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden.": @"Gyro: no 0x05 packet; native channel restored. Reconnect if needed.",
+                  @"Gyro: gemeinsamer Kanal fehlt": @"Gyro: shared channel missing",
+                  @"Gyro: BLE-Sensor erneut starten": @"Gyro: restarting BLE sensor",
+                  @"Gyro: erst Sensordaten empfangen": @"Gyro: receive sensor data first",
+                  @"Gyro: Ruhekalibrierung OK": @"Gyro: stationary calibration OK",
+                  @"Gyro: GL · Nullpunkt neu setzen": @"Gyro: GL · reset zero point",
+                  @"Aus": @"Off",
+                  @"Warte auf 0x05-Sensordaten": @"Waiting for 0x05 sensor data",
+                  @"Still halten – Kalibrierung…": @"Hold still – calibrating…",
+                  @"Bereit": @"Ready",
+                  @"Sensordaten vorhanden · bitte kalibrieren": @"Sensor data available · please calibrate",
+                  @"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s": @"%@ · %lu IMU samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s",
+                  @"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s": @"X %.2f× · Y %.2f× · Smoothing %.0f %% · Deadzone %.1f°/s",
+                  @"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete": @"Stick preview (no PC input): %+.0f %% / %+.0f %%\nLast stick send: %d / %d · Result %d\nPeak X/Y: %d / %d · %lu active stick packets",
+                  @"Vertikal: %@": @"Vertical: %@",
+                  @"Halten": @"Hold",
+                  @"Umschalten": @"Toggle",
+                  @"Immer an": @"Always on",
+                  @"Maus": @"Mouse",
+                  @"Rechter Stick": @"Right stick",
+                  @"GYRO-AIMING · EXPERIMENTELL": @"GYRO AIMING · EXPERIMENTAL",
+                  @"Gyroskop aktivieren": @"Enable gyro",
+                  @"Gyro kalibrieren (still halten)": @"Calibrate gyro (hold still)",
+                  @"AKTIVIERUNG": @"ACTIVATION",
+                  @"GR · Halten / Umschalten  |  GL · Nullpunkt setzen": @"GR · Hold / Toggle  |  GL · Reset zero point",
+                  @"GL halten, Controller gerade und ruhig halten, GL loslassen. Kurze Ruhekalibrierung; GL + GR öffnet weiterhin das Overlay.": @"Hold GL, straighten the controller and hold still, then release GL. Brief calibration; GL + GR still opens the overlay.",
+                  @"AUSGABEMODUS": @"OUTPUT MODE",
+                  @"LIVE-DIAGNOSE": @"LIVE DIAGNOSTICS",
+                  @"Empfindlichkeit horizontal": @"Horizontal sensitivity",
+                  @"Empfindlichkeit vertikal": @"Vertical sensitivity",
+                  @"Glättung": @"Smoothing",
+                  @"Totzone": @"Deadzone",
+                  @"Horizontal umkehren": @"Invert horizontal",
+                  @"Vertikal umkehren": @"Invert vertical",
+                  @"LIVE-STATISTIK": @"LIVE STATISTICS",
+                  @"TASTENBELEGUNG": @"BUTTON MAPPING",
+                  @"Nintendo-Taste auswählen, dann PC-/Xbox-Taste zuweisen. ZL/ZR bleiben analog zu den Triggern (digital betätigt).": @"Select a Nintendo button, then assign a PC/Xbox button. ZL/ZR remain mapped to the triggers (digital input).",
+                  @"Deaktivieren": @"Disable",
+                  @"Nintendo-Taste": @"Nintendo button",
+                  @"PC-Funktion": @"PC function",
+                  @"Tastenbelegung zurücksetzen": @"Reset button mapping",
+                  @"Fertig": @"Done",
+                  @"Stream-Menü": @"Stream menu",
+                  @"Übersicht": @"Overview",
+                  @"Diagnose": @"Diagnostics",
+                  @"Aktiver Stream": @"Active stream",
+                  @"▶  Weiterspielen": @"▶  Resume",
+                  @"Zurück zum Stream-Menü (Stream trennen)": @"Return to stream menu (disconnect)",
+                  @"Overlay-Hintergrund": @"Overlay background",
+                  @"Statusanzeige abblenden": @"Dim status indicator",
+                  @"Bildschirmtasten anzeigen": @"Show on-screen controls",
+                  @"Netzwerkinfo im Stream anzeigen": @"Show network statistics in stream",
+                  @"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück": @"GL + GR: menu · L/R: tabs · D-pad: select · A: confirm · B: back",
+                  @"Neu verbinden": @"Reconnect",
+                  @"Kalibrieren": @"Calibrate",
+                  @"Spiel-Vibration (experimentell)": @"Game rumble (experimental)",
+                  @"Vibrationsmodus (experimentell)": @"Rumble mode (experimental)",
+                  @"Vibration testen": @"Test vibration",
+                  @"Standardwerte": @"Defaults",
+                  @"DIAGNOSE": @"DIAGNOSTICS",
+                  @"Diagnose kopieren": @"Copy diagnostics",
+                  @"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream.": @"The stream continues. SW2 game input is blocked while the overlay is open. Resolution and bitrate apply to the next stream.",
+                  @"Rumble: Kanal nicht verfügbar": @"Rumble: channel unavailable",
+                  @"Befehlskanal fehlt": @"Command channel missing",
+                  @"Initialisierung %lu/6": @"Initializing %lu/6",
+                  @"Bluetooth startet": @"Starting Bluetooth",
+                  @"Bluetooth-Datenschutztext fehlt": @"Bluetooth privacy description missing",
+                  @"Timeout – erneut suchen": @"Timeout – scanning again",
+                  @"Suche – SYNC halten": @"Scanning – hold SYNC",
+                  @"Verbinde bekannten Controller": @"Connecting to known controller",
+                  @"Gefunden (%@)": @"Found (%@)",
+                  @"BLE verbunden – Dienste": @"BLE connected – discovering services",
+                  @"BLE getrennt": @"BLE disconnected",
+                  @"Keine Dienste": @"No services",
+                  @"Kein nativer SW2-Kanal": @"No native SW2 channel",
+                  @"SW2 erkannt – warte auf Daten": @"SW2 detected – waiting for data",
+                  @"Initialisierung": @"Initializing",
+                  @"Paketlänge %lu": @"Packet length %lu",
+                  @"Controller verbunden": @"Controller connected",
+                  @"Eingaben empfangen": @"Receiving input",
+                  @"Host-Anmeldung: %d": @"Host registration: %d",
+                  @"Verbunden – bereit": @"Connected – ready",
+                  @"SYNC halten": @"Hold SYNC",
+                  @"SW2 V12 · %@  |  A: Öffnen · B: Hosts": @"SW2 V12 · %@  |  A: Open · B: Hosts",
+                  @"iPad nativ · %@ × %@ / 60 · 35 Mbit/s": @"Native iPad · %@ × %@ / 60 · 35 Mbit/s",
+                  @"Sparsam · 720p / 30 · 4 Mbit/s": @"Data saver · 720p / 30 · 4 Mbit/s",
+                  @"Ausgewogen · 1080p / 60 · 12 Mbit/s": @"Balanced · 1080p / 60 · 12 Mbit/s",
+                  @"Heimnetz · 1440p / 60 · 30 Mbit/s": @"Home network · 1440p / 60 · 30 Mbit/s",
+                  @"Qualität": @"Quality",
+                  @"Profil für nächsten Stream": @"Profile for next stream",
+                  @"Moonlight SW2 · Suche nach PCs": @"Moonlight SW2 · Searching for PCs",
+                  @"Sprache": @"Language",
+                  @"Sprache: Deutsch / English": @"Language: English / Deutsch",
+                  };
+                  NSMutableDictionary *reverse=[NSMutableDictionary dictionary];
+                  for(NSString *key in en) reverse[en[key]]=key;
+                  de=[reverse copy];
+              });
+              return (CLGerman()?de[value]:en[value]) ?: value;
+          }
+
           static NSString *const CLQualityKey=@"CLSW2Quality";
           static void CLV11Defaults(void) {
               NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
@@ -379,7 +542,7 @@ jobs:
               self.badge.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
               [self.badge setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
               self.badge.contentEdgeInsets=UIEdgeInsetsMake(10,14,10,14);
-              self.badge.accessibilityLabel=@"Moonlight Overlay öffnen";
+              self.badge.accessibilityLabel=CLText(@"Moonlight Overlay öffnen");
               self.badge.translatesAutoresizingMaskIntoConstraints=NO;
               [self.badge addTarget:self action:@selector(openDiagnostics) forControlEvents:UIControlEventTouchUpInside];
               [view addSubview:self.badge];
@@ -413,22 +576,22 @@ jobs:
               if(!self.overlay) return;
               [self refreshGyro];
               BOOL fresh=self.reports>0 && self.lastReport && -[self.lastReport timeIntervalSinceNow]<1;
-              self.summaryStatus.text=fresh?@"● Controller verbunden":(self.status ?: @"Controller nicht verbunden");
+              self.summaryStatus.text=fresh?CLText(@"● Controller verbunden"):(CLText(self.status) ?: CLText(@"Controller nicht verbunden"));
               self.summaryStatus.textColor=fresh?[UIColor colorWithRed:.36 green:.87 blue:.65 alpha:1]:[UIColor colorWithRed:.72 green:.79 blue:.87 alpha:1];
               self.summaryConfig.text=[NSString stringWithFormat:@"%d × %d  ·  %d FPS  ·  %.1f Mbit/s",self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.];
-              self.overlayStatus.text=[NSString stringWithFormat:@"%@  ·  %lu Pakete",self.status ?: @"Nicht verbunden",(unsigned long)self.reports];
+              self.overlayStatus.text=[NSString stringWithFormat:CLText(@"%@  ·  %lu Pakete"),CLText(self.status) ?: CLText(@"Nicht verbunden"),(unsigned long)self.reports];
               if(fresh) {
                   SW2Input s=self.latest;
-                  self.overlayInputs.text=[NSString stringWithFormat:@"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X",s.x[0],s.x[1],s.x[2],s.x[3],s.face,s.directions,s.extra];
-              } else self.overlayInputs.text=@"Noch keine aktuellen Eingaben. SYNC am Controller halten.";
+                  self.overlayInputs.text=[NSString stringWithFormat:CLText(@"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X"),s.x[0],s.x[1],s.x[2],s.x[3],s.face,s.directions,s.extra];
+              } else self.overlayInputs.text=CLText(@"Noch keine aktuellen Eingaben. SYNC am Controller halten.");
               if(self.overlayStats && (!self.lastStats || -[self.lastStats timeIntervalSinceNow]>=1)) {
                   self.lastStats=[NSDate date];
                   NSString *stats=[self.manager getStatsOverlayText];
-                  self.overlayStats.text=stats.length?stats:@"Noch keine Stream-Statistik verfügbar.";
+                  self.overlayStats.text=stats.length?stats:CLText(@"Noch keine Stream-Statistik verfügbar.");
               }
-              self.gameRumbleLabel.text=[NSString stringWithFormat:@"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@",(unsigned long)self.rumbleEvents,(unsigned long)self.nativePackets,(unsigned long)self.rumbleSamples,[self nativeRumbleAvailable]?@"Nativer BLE-Kanal verfügbar":@"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback"];
+              self.gameRumbleLabel.text=[NSString stringWithFormat:CLText(@"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@"),(unsigned long)self.rumbleEvents,(unsigned long)self.nativePackets,(unsigned long)self.rumbleSamples,[self nativeRumbleAvailable]?CLText(@"Nativer BLE-Kanal verfügbar"):CLText(@"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback")];
               NSArray *lines=self.logLines ?: @[]; NSUInteger n=MIN((NSUInteger)5,lines.count);
-              self.overlayLog.text=n?[[lines subarrayWithRange:NSMakeRange(lines.count-n,n)] componentsJoinedByString:@"\n"]:@"Noch keine Diagnose.";
+              self.overlayLog.text=n?[[lines subarrayWithRange:NSMakeRange(lines.count-n,n)] componentsJoinedByString:@"\n"]:CLText(@"Noch keine Diagnose.");
           }
           -(void)closeOverlay {
               [self stopGameRumble];
@@ -445,10 +608,10 @@ jobs:
           }
           -(void)overlayReconnect { [self start]; [self openDiagnostics]; }
           -(void)overlayCalibrate {
-              if(!self.reports || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>1) { [self note:@"Kalibrierung: keine aktuellen Eingaben"]; return; }
+              if(!self.reports || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>1) { [self note:CLText(@"Kalibrierung: keine aktuellen Eingaben")]; return; }
               SW2Input s=self.latest;
-              for(int i=0;i<4;i++) if(abs((int)s.x[i]-2048)>450) { [self note:@"Kalibrierung: Sticks zuerst loslassen"]; return; }
-              self.cx=s.x[0]; self.cy=s.x[1]; self.rx=s.x[2]; self.ry=s.x[3]; self.calibrated=YES; [self note:@"Stick-Mittelpunkte neu kalibriert"];
+              for(int i=0;i<4;i++) if(abs((int)s.x[i]-2048)>450) { [self note:CLText(@"Kalibrierung: Sticks zuerst loslassen")]; return; }
+              self.cx=s.x[0]; self.cy=s.x[1]; self.rx=s.x[2]; self.ry=s.x[3]; self.calibrated=YES; [self note:CLText(@"Stick-Mittelpunkte neu kalibriert")];
           }
           -(BOOL)nativeRumbleAvailable {
               CBCharacteristic *c=self.channels[@"CC483F51-9258-427D-A939-630C31F72B05"];
@@ -515,9 +678,9 @@ jobs:
               }
           }
           -(void)updateRumbleUI {
-              NSArray *modes=@[@"HD · 3 Samples",@"HD · Kompatibilitätsmodus",@"Presets (v5)"];
+              NSArray *modes=@[@"HD · 3 Samples",CLText(@"HD · Kompatibilitätsmodus"),@"Presets (v5)"];
               [self.rumbleModeButton setTitle:modes[self.rumbleMode] forState:UIControlStateNormal];
-              self.rumbleStrengthLabel.text=[NSString stringWithFormat:@"Vibrationsstärke · %ld %%",(long)self.rumblePercent];
+              self.rumbleStrengthLabel.text=[NSString stringWithFormat:CLText(@"Vibrationsstärke · %ld %%"),(long)self.rumblePercent];
           }
           -(void)changeRumbleStrength:(UISlider *)slider {
               self.rumblePercent=(NSInteger)lroundf(slider.value);
@@ -527,11 +690,11 @@ jobs:
           }
           -(void)overlayRumble {
               [self stopGameRumble];
-              if(!self.arrived || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>.35 || self.rumbleBusy) { [self note:@"Vibration: erst Controller verbinden"]; return; }
-              if(!self.rumblePercent) { [self note:@"Vibration: Stärke ist 0"]; return; }
+              if(!self.arrived || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>.35 || self.rumbleBusy) { [self note:CLText(@"Vibration: erst Controller verbinden")]; return; }
+              if(!self.rumblePercent) { [self note:CLText(@"Vibration: Stärke ist 0")]; return; }
               if(self.rumbleMode!=2 && [self nativeRumbleAvailable]) {
                   self.testStart=NSProcessInfo.processInfo.systemUptime; self.testUntil=self.testStart+1.0; [self rumbleTick];
-                  [self note:@"HD-Test: links, dann rechts"]; return;
+                  [self note:CLText(@"HD-Test: links, dann rechts")]; return;
               }
               if([self sendSample:self.rumblePercent<70?3:5]) { self.rumbleBusy=YES; self.rumbleSamples++; NSUInteger g=self.generation;
                   __weak CLSwitch2Stream *weakSelf=self;
@@ -541,22 +704,22 @@ jobs:
               }
           }
           -(void)overlayCopy {
-              UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:@"%@\nPakete: %lu\n%@",self.status,(unsigned long)self.reports,[self.logLines componentsJoinedByString:@"\n"]];
-              [self note:@"Diagnose in Zwischenablage kopiert"];
+              UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:CLText(@"%@\nPakete: %lu\n%@"),self.status,(unsigned long)self.reports,[self.logLines componentsJoinedByString:@"\n"]];
+              [self note:CLText(@"Diagnose in Zwischenablage kopiert")];
           }
           -(void)changeDead:(UISlider *)slider {
-              self.deadZone=(NSInteger)lroundf(slider.value); self.deadLabel.text=[NSString stringWithFormat:@"Stick-Totzone · %ld",(long)self.deadZone];
+              self.deadZone=(NSInteger)lroundf(slider.value); self.deadLabel.text=[NSString stringWithFormat:CLText(@"Stick-Totzone · %ld"),(long)self.deadZone];
               [NSUserDefaults.standardUserDefaults setInteger:self.deadZone forKey:@"CLSW2DeadZone"];
           }
           -(void)changeGain:(UISlider *)slider {
-              self.gain=slider.value; self.gainLabel.text=[NSString stringWithFormat:@"Empfindlichkeit · %.0f %%",100*self.gain];
+              self.gain=slider.value; self.gainLabel.text=[NSString stringWithFormat:CLText(@"Empfindlichkeit · %.0f %%"),100*self.gain];
               [NSUserDefaults.standardUserDefaults setFloat:self.gain forKey:@"CLSW2Gain"];
           }
           -(void)overlayDefaults {
               self.deadZone=160; self.gain=1;
               [NSUserDefaults.standardUserDefaults setInteger:160 forKey:@"CLSW2DeadZone"];
               [NSUserDefaults.standardUserDefaults setFloat:1 forKey:@"CLSW2Gain"];
-              [self closeOverlay]; [self openDiagnostics]; [self note:@"Standardwerte wiederhergestellt"];
+              [self closeOverlay]; [self openDiagnostics]; [self note:CLText(@"Standardwerte wiederhergestellt")];
           }
           -(void)saveQuality {
               [NSUserDefaults.standardUserDefaults setObject:self.quality forKey:CLQualityKey];
@@ -570,12 +733,12 @@ jobs:
               self.optimizeSwitch.on=q[@"optimize"]?[q[@"optimize"] boolValue]:self.config.optimizeGameSettings;
               self.adaptiveSwitch.on=[q[@"adaptive"] boolValue];
               NSString *codec=q[@"codec"] ?: @"auto";
-              [self.codecButton setTitle:[codec isEqualToString:@"hevc"]?@"Codec: HEVC bevorzugt":([codec isEqualToString:@"h264"]?@"Codec: H.264":@"Codec: Moonlight-Standard") forState:UIControlStateNormal];
-              self.adaptiveLabel.text=self.networkMessage ?: @"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.";
+              [self.codecButton setTitle:[codec isEqualToString:@"hevc"]?CLText(@"Codec: HEVC bevorzugt"):([codec isEqualToString:@"h264"]?@"Codec: H.264":CLText(@"Codec: Moonlight-Standard")) forState:UIControlStateNormal];
+              self.adaptiveLabel.text=CLText(self.networkMessage) ?: CLText(@"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.");
               [self.fpsButton setTitle:[NSString stringWithFormat:@"%@ FPS",q[@"fps"]] forState:UIControlStateNormal];
               self.bitrateSlider.value=[q[@"mbps"] floatValue];
               self.bitrateLabel.text=[NSString stringWithFormat:@"Bitrate · %@ Mbit/s",q[@"mbps"]];
-              self.qualityLabel.text=[NSString stringWithFormat:@"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@",self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.0,[q[@"enabled"] boolValue]?@"Auswahl gespeichert – gilt beim nächsten Stream.":@"Moonlight-Standardwerte beim nächsten Stream."];
+              self.qualityLabel.text=[NSString stringWithFormat:CLText(@"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@"),self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.0,[q[@"enabled"] boolValue]?CLText(@"Auswahl gespeichert – gilt beim nächsten Stream."):CLText(@"Moonlight-Standardwerte beim nächsten Stream.")];
           }
           -(void)changeOptimize:(UISwitch *)sender {
               self.quality[@"optimize"]=@(sender.on); [self saveQuality];
@@ -586,10 +749,10 @@ jobs:
           -(void)networkStatus:(int)status {
               if(status==CONN_STATUS_POOR) {
                   if(!self.poorSince) self.poorSince=[NSDate date];
-                  if(!self.adapted) self.networkMessage=@"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.";
+                  if(!self.adapted) self.networkMessage=CLText(@"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.");
               } else if(status==CONN_STATUS_OKAY) {
                   self.poorSince=nil;
-                  if(!self.adapted) self.networkMessage=@"Verbindung stabil. Keine Anpassung erforderlich.";
+                  if(!self.adapted) self.networkMessage=CLText(@"Verbindung stabil. Keine Anpassung erforderlich.");
               }
               [self refreshQuality];
           }
@@ -606,7 +769,7 @@ jobs:
                   self.quality[@"fps"]=@(self.config.frameRate);
               }
               self.quality[@"mbps"]=@(next); self.quality[@"enabled"]=@YES;
-              self.networkMessage=[NSString stringWithFormat:@"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt.",next];
+              self.networkMessage=[NSString stringWithFormat:CLText(@"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt."),next];
               [self note:self.networkMessage]; [self saveQuality];
           }
           -(void)changeQualityEnabled:(UISwitch *)sender {
@@ -656,26 +819,26 @@ jobs:
               r.axis=UILayoutConstraintAxisHorizontal; r.alignment=UIStackViewAlignmentCenter; r.spacing=12; return r;
           }
           -(void)buildQuality:(UIStackView *)stack {
-              [stack addArrangedSubview:[self overlayLabel:@"STREAM-QUALITÄT" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"STREAM-QUALITÄT") size:12 strong:YES]];
               self.qualityLabel=[self overlayLabel:@"" size:14 strong:NO]; [stack addArrangedSubview:self.qualityLabel];
               self.qualitySwitch=[UISwitch new]; [self.qualitySwitch addTarget:self action:@selector(changeQualityEnabled:) forControlEvents:UIControlEventValueChanged];
-              [stack addArrangedSubview:[self switchRow:@"Eigene Qualität verwenden" control:self.qualitySwitch]];
-              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Sparsam" action:@selector(qualityLow)],[self overlayButton:@"Ausgewogen" action:@selector(qualityMid)],[self overlayButton:@"Heimnetz" action:@selector(qualityHigh)]]]];
-              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"iPad nativ · 35 Mbit/s" action:@selector(qualityIPad)],[self overlayButton:@"4K · 50 Mbit/s" action:@selector(qualityMax)]]]];
-              [stack addArrangedSubview:[self overlayLabel:@"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen." size:13 strong:NO]];
-              self.resolutionButton=[self overlayButton:@"Auflösung" action:NULL]; self.fpsButton=[self overlayButton:@"FPS" action:NULL];
+              [stack addArrangedSubview:[self switchRow:CLText(@"Eigene Qualität verwenden") control:self.qualitySwitch]];
+              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:CLText(@"Sparsam") action:@selector(qualityLow)],[self overlayButton:CLText(@"Ausgewogen") action:@selector(qualityMid)],[self overlayButton:CLText(@"Heimnetz") action:@selector(qualityHigh)]]]];
+              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:CLText(@"iPad nativ · 35 Mbit/s") action:@selector(qualityIPad)],[self overlayButton:@"4K · 50 Mbit/s" action:@selector(qualityMax)]]]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen.") size:13 strong:NO]];
+              self.resolutionButton=[self overlayButton:CLText(@"Auflösung") action:NULL]; self.fpsButton=[self overlayButton:@"FPS" action:NULL];
               __weak CLSwitch2Stream *weakSelf=self;
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *res=[NSMutableArray array], *fps=[NSMutableArray array];
                   for(NSArray *pair in CLResolutions()) {
-                      NSString *title=[NSString stringWithFormat:@"%@%@ × %@",[pair isEqual:CLNativeIPadSize()]?@"iPad nativ · ":@"",pair[0],pair[1]];
+                      NSString *title=[NSString stringWithFormat:@"%@%@ × %@",[pair isEqual:CLNativeIPadSize()]?CLText(@"iPad nativ · "):@"",pair[0],pair[1]];
                       [res addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"width"]=pair[0]; ss.quality[@"height"]=pair[1]; ss.quality[@"enabled"]=@YES; [ss saveQuality]; }]];
                   }
                   for(NSNumber *n in @[@30,@60,@120]) {
                       [fps addObject:[UIAction actionWithTitle:[NSString stringWithFormat:@"%@ FPS",n] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"fps"]=n; ss.quality[@"enabled"]=@YES; [ss saveQuality]; }]];
                   }
-                  self.resolutionButton.menu=[UIMenu menuWithTitle:@"Auflösung" children:res]; self.resolutionButton.showsMenuAsPrimaryAction=YES;
-                  self.fpsButton.menu=[UIMenu menuWithTitle:@"Bildrate" children:fps]; self.fpsButton.showsMenuAsPrimaryAction=YES;
+                  self.resolutionButton.menu=[UIMenu menuWithTitle:CLText(@"Auflösung") children:res]; self.resolutionButton.showsMenuAsPrimaryAction=YES;
+                  self.fpsButton.menu=[UIMenu menuWithTitle:CLText(@"Bildrate") children:fps]; self.fpsButton.showsMenuAsPrimaryAction=YES;
               }
               [stack addArrangedSubview:[self buttonRow:@[self.resolutionButton,self.fpsButton]]];
               self.bitrateLabel=[self overlayLabel:@"" size:15 strong:YES]; [stack addArrangedSubview:self.bitrateLabel];
@@ -684,20 +847,20 @@ jobs:
               self.codecButton=[self overlayButton:@"Codec" action:NULL];
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *options=[NSMutableArray array];
-                  for(NSArray *pair in @[@[@"auto",@"Moonlight-Standard"],@[@"hevc",@"HEVC bevorzugen (H.264-Fallback)"],@[@"h264",@"H.264"]]) {
+                  for(NSArray *pair in @[@[@"auto",CLText(@"Moonlight-Standard")],@[@"hevc",CLText(@"HEVC bevorzugen (H.264-Fallback)")],@[@"h264",@"H.264"]]) {
                       [options addObject:[UIAction actionWithTitle:pair[1] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"codec"]=pair[0]; [ss saveQuality]; }]];
                   }
-                  self.codecButton.menu=[UIMenu menuWithTitle:@"Video-Codec für nächsten Stream" children:options]; self.codecButton.showsMenuAsPrimaryAction=YES;
+                  self.codecButton.menu=[UIMenu menuWithTitle:CLText(@"Video-Codec für nächsten Stream") children:options]; self.codecButton.showsMenuAsPrimaryAction=YES;
               }
               [stack addArrangedSubview:self.codecButton];
               self.optimizeSwitch=[UISwitch new]; [self.optimizeSwitch addTarget:self action:@selector(changeOptimize:) forControlEvents:UIControlEventValueChanged];
-              [stack addArrangedSubview:[self switchRow:@"PC-Auflösung anpassen" control:self.optimizeSwitch]];
+              [stack addArrangedSubview:[self switchRow:CLText(@"PC-Auflösung anpassen") control:self.optimizeSwitch]];
               self.adaptiveSwitch=[UISwitch new]; [self.adaptiveSwitch addTarget:self action:@selector(changeAdaptive:) forControlEvents:UIControlEventValueChanged];
-              [stack addArrangedSubview:[self switchRow:@"Netz-Automatik (nächster Stream)" control:self.adaptiveSwitch]];
+              [stack addArrangedSubview:[self switchRow:CLText(@"Netz-Automatik (nächster Stream)") control:self.adaptiveSwitch]];
               self.adaptiveLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.adaptiveLabel];
               self.audioSwitch=[UISwitch new]; [self.audioSwitch addTarget:self action:@selector(changeAudio:) forControlEvents:UIControlEventValueChanged];
-              [stack addArrangedSubview:[self switchRow:@"Ton auch am PC abspielen" control:self.audioSwitch]];
-              [stack addArrangedSubview:[self overlayButton:@"Übernehmen & neu verbinden" action:@selector(leaveForQuality)]];
+              [stack addArrangedSubview:[self switchRow:CLText(@"Ton auch am PC abspielen") control:self.audioSwitch]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Übernehmen & neu verbinden") action:@selector(leaveForQuality)]];
               [self refreshQuality];
           }
           -(NSArray<NSString *> *)gyroNames { return @[@"ZL",@"ZR",@"L",@"R",@"GL",@"GR",@"A",@"B",@"X",@"Y",@"L3",@"R3",@"+",@"−",@"↑",@"↓",@"←",@"→",@"Home",@"Capture",@"C"]; }
@@ -720,14 +883,14 @@ jobs:
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                       CLSwitch2Stream *ss=weakSelf; if(ss && ss.gyroEnabled && ss.generation==g && ss.gyroProbe==currentProbe) [ss writeBytes:mask2 length:sizeof(mask2) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
                   });
-                  [self note:@"Gyro: gemeinsamer BLE-Kanal abonniert"];
+                  [self note:CLText(@"Gyro: gemeinsamer BLE-Kanal abonniert")];
                   // Some firmwares allow only one notification stream. Try the common stream alone,
                   // then restore the native stream if no complete common packet arrives.
                   NSUInteger probe=self.gyroProbe;
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
                       CLSwitch2Stream *ss=weakSelf;
                       if(!ss || !ss.gyroEnabled || ss.generation!=g || ss.gyroProbe!=probe || ss.gyroCommonReports) return;
-                      [ss note:@"Gyro: teste 0x05 ohne nativen Kanal"];
+                      [ss note:CLText(@"Gyro: teste 0x05 ohne nativen Kanal")];
                       [ss.pad setNotifyValue:NO forCharacteristic:native]; [ss.pad setNotifyValue:NO forCharacteristic:common];
                       dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                           CLSwitch2Stream *tt=weakSelf; if(tt && tt.gyroEnabled && tt.generation==g && tt.gyroProbe==probe) [tt.pad setNotifyValue:YES forCharacteristic:common];
@@ -736,7 +899,7 @@ jobs:
                           CLSwitch2Stream *tt=weakSelf;
                           if(!tt || !tt.gyroEnabled || tt.generation!=g || tt.gyroProbe!=probe || tt.gyroCommonReports) return;
                           [tt.pad setNotifyValue:NO forCharacteristic:common]; [tt.pad setNotifyValue:YES forCharacteristic:native];
-                          [tt note:@"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden."];
+                          [tt note:CLText(@"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden.")];
                       });
                   });
               } else {
@@ -745,7 +908,7 @@ jobs:
                       NSUInteger g=self.generation; __weak CLSwitch2Stream *weakSelf=self;
                       dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ CLSwitch2Stream *ss=weakSelf; if(ss && !ss.gyroEnabled && ss.generation==g) [ss.pad setNotifyValue:YES forCharacteristic:native]; });
                   }
-                  if(self.gyroEnabled && !common) [self note:@"Gyro: gemeinsamer Kanal fehlt"];
+                  if(self.gyroEnabled && !common) [self note:CLText(@"Gyro: gemeinsamer Kanal fehlt")];
               }
               [self refreshGyro];
           }
@@ -754,7 +917,7 @@ jobs:
               NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
               if(now-self.gyroConfiguredAt<7 || (self.gyroLast && now-self.gyroLast<3)) return;
               self.gyroRetries++; self.gyroConfiguredAt=now;
-              [self note:@"Gyro: BLE-Sensor erneut starten"];
+              [self note:CLText(@"Gyro: BLE-Sensor erneut starten")];
               CBCharacteristic *common=self.channels[@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD2"];
               CBCharacteristic *native=self.channels[@"7492866C-EC3E-4619-8258-32755FFCC0F8"];
               if(common) [self.pad setNotifyValue:NO forCharacteristic:common];
@@ -766,7 +929,7 @@ jobs:
           }
           -(void)toggleGyro:(UISwitch *)sender { self.gyroRetries=0; self.gyroEnabled=sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2GyroEnabled"]; [self configureGyro]; }
           -(void)calibrateGyro {
-              if(!self.gyroEnabled || !self.gyroLast || NSProcessInfo.processInfo.systemUptime-self.gyroLast>.5) { [self note:@"Gyro: erst Sensordaten empfangen"]; return; }
+              if(!self.gyroEnabled || !self.gyroLast || NSProcessInfo.processInfo.systemUptime-self.gyroLast>.5) { [self note:CLText(@"Gyro: erst Sensordaten empfangen")]; return; }
               [self beginGyroCalibration:NO];
           }
           -(void)beginGyroCalibration:(BOOL)quick {
@@ -789,7 +952,7 @@ jobs:
                   self.gyroSumX+=self.gyroRawX; self.gyroSumY+=self.gyroRawY; self.gyroSumZ+=self.gyroRawZ; self.gyroCalCount++;
                   if(now-self.gyroCalStart>=(self.gyroQuickCal?.6:1.5) && self.gyroCalCount>=10) {
                       self.gyroBiasX=self.gyroSumX/self.gyroCalCount; self.gyroBiasY=self.gyroSumY/self.gyroCalCount; self.gyroBiasZ=self.gyroSumZ/self.gyroCalCount;
-                      self.gyroCalibrating=NO; self.gyroCalibrated=YES; [self note:@"Gyro: Ruhekalibrierung OK"];
+                      self.gyroCalibrating=NO; self.gyroCalibrated=YES; [self note:CLText(@"Gyro: Ruhekalibrierung OK")];
                   }
               }
           }
@@ -803,7 +966,7 @@ jobs:
                   self.gyroPrevious=physical; return;
               }
               if(self.gyroResetHeld) {
-                  self.gyroResetHeld=NO; [self beginGyroCalibration:YES]; [self note:@"Gyro: GL · Nullpunkt neu setzen"];
+                  self.gyroResetHeld=NO; [self beginGyroCalibration:YES]; [self note:CLText(@"Gyro: GL · Nullpunkt neu setzen")];
               }
               if(!self.gyroCalibrated) { self.gyroPrevious=physical; return; }
               if(!self.gyroArmed) { self.gyroPrevious=physical; if(physical&binding) return; self.gyroArmed=YES; }
@@ -831,9 +994,9 @@ jobs:
           }
           -(void)refreshGyro {
               BOOL fresh=self.gyroLast>0 && NSProcessInfo.processInfo.systemUptime-self.gyroLast<.5;
-              NSString *status=!self.gyroEnabled?@"Aus":(!fresh?@"Warte auf 0x05-Sensordaten":(self.gyroCalibrating?@"Still halten – Kalibrierung…":(self.gyroCalibrated?@"Bereit":@"Sensordaten vorhanden · bitte kalibrieren")));
-              self.gyroStatus.text=[NSString stringWithFormat:@"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s",status,(unsigned long)self.gyroPackets,(unsigned long)self.gyroCommonReports,self.gyroRawX,self.gyroRawY,self.gyroRawZ];
-              self.gyroSettingsLabel.text=[NSString stringWithFormat:@"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s",self.gyroGainX,self.gyroGainY,self.gyroSmooth*100,self.gyroDead];
+              NSString *status=!self.gyroEnabled?CLText(@"Aus"):(!fresh?CLText(@"Warte auf 0x05-Sensordaten"):(self.gyroCalibrating?CLText(@"Still halten – Kalibrierung…"):(self.gyroCalibrated?CLText(@"Bereit"):CLText(@"Sensordaten vorhanden · bitte kalibrieren"))));
+              self.gyroStatus.text=[NSString stringWithFormat:CLText(@"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s"),status,(unsigned long)self.gyroPackets,(unsigned long)self.gyroCommonReports,self.gyroRawX,self.gyroRawY,self.gyroRawZ];
+              self.gyroSettingsLabel.text=[NSString stringWithFormat:CLText(@"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s"),self.gyroGainX,self.gyroGainY,self.gyroSmooth*100,self.gyroDead];
               // Overlay never sends gameplay input. Preview is separate from last actual host submission.
               double axes[]={self.gyroRawX-self.gyroBiasX,self.gyroRawY-self.gyroBiasY,self.gyroRawZ-self.gyroBiasZ};
               int px=0,py=0;
@@ -841,9 +1004,9 @@ jobs:
                   px=SW2GyroStick(axes[self.gyroAxisX]*self.gyroGainX*(self.gyroInvertX?-1:1),self.gyroDead*self.gyroGainX);
                   py=SW2GyroStick(-axes[self.gyroAxisY]*self.gyroGainY*(self.gyroInvertY?-1:1),self.gyroDead*self.gyroGainY);
               }
-              self.gyroOutputStatus.text=[NSString stringWithFormat:@"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete",px*100.0/32767,py*100.0/32767,self.gyroSentX,self.gyroSentY,self.gyroSendResult,self.gyroPeakX,self.gyroPeakY,(unsigned long)self.gyroSentCount];
+              self.gyroOutputStatus.text=[NSString stringWithFormat:CLText(@"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete"),px*100.0/32767,py*100.0/32767,self.gyroSentX,self.gyroSentY,self.gyroSendResult,self.gyroPeakX,self.gyroPeakY,(unsigned long)self.gyroSentCount];
               [self.gyroAxisXButton setTitle:[NSString stringWithFormat:@"Horizontal: %@",@[@"X",@"Y",@"Z"][self.gyroAxisX]] forState:UIControlStateNormal];
-              [self.gyroAxisYButton setTitle:[NSString stringWithFormat:@"Vertikal: %@",@[@"X",@"Y",@"Z"][self.gyroAxisY]] forState:UIControlStateNormal];
+              [self.gyroAxisYButton setTitle:[NSString stringWithFormat:CLText(@"Vertikal: %@"),@[@"X",@"Y",@"Z"][self.gyroAxisY]] forState:UIControlStateNormal];
           }
           -(void)saveGyro {
               [NSUserDefaults.standardUserDefaults setObject:@{@"mode":@(self.gyroMode),@"output":@(self.gyroOutput),@"gainX":@(self.gyroGainX),@"gainY":@(self.gyroGainY),@"smooth":@(self.gyroSmooth),@"dead":@(self.gyroDead),@"axisX":@(self.gyroAxisX),@"axisY":@(self.gyroAxisY),@"invertX":@(self.gyroInvertX),@"invertY":@(self.gyroInvertY)} forKey:@"CLSW2GyroSettings"];
@@ -862,8 +1025,8 @@ jobs:
               [self saveGyro];
           }
           -(void)refreshGyroChoices {
-              NSArray *names=@[@"Halten",@"Umschalten",@"Immer an"];
-              NSArray *outputs=@[@"Maus",@"Rechter Stick"];
+              NSArray *names=@[CLText(@"Halten"),CLText(@"Umschalten"),CLText(@"Immer an")];
+              NSArray *outputs=@[CLText(@"Maus"),CLText(@"Rechter Stick")];
               for(NSUInteger group=0;group<2;group++) {
                   NSArray<UIButton *> *buttons=group?self.gyroOutputChoices:self.gyroModeChoices;
                   NSArray *labels=group?outputs:names;
@@ -889,36 +1052,36 @@ jobs:
               [self saveGyro];
           }
           -(void)buildGyro:(UIStackView *)stack {
-              [stack addArrangedSubview:[self overlayLabel:@"GYRO-AIMING · EXPERIMENTELL" size:12 strong:YES]];
-              UISwitch *enabled=[UISwitch new]; enabled.on=self.gyroEnabled; [enabled addTarget:self action:@selector(toggleGyro:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:[self switchRow:@"Gyroskop aktivieren" control:enabled]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"GYRO-AIMING · EXPERIMENTELL") size:12 strong:YES]];
+              UISwitch *enabled=[UISwitch new]; enabled.on=self.gyroEnabled; [enabled addTarget:self action:@selector(toggleGyro:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:[self switchRow:CLText(@"Gyroskop aktivieren") control:enabled]];
               self.gyroStatus=[self overlayLabel:@"" size:14 strong:NO]; self.gyroStatus.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.gyroStatus];
-              [stack addArrangedSubview:[self overlayButton:@"Gyro kalibrieren (still halten)" action:@selector(calibrateGyro)]];
-              [stack addArrangedSubview:[self overlayLabel:@"AKTIVIERUNG" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Gyro kalibrieren (still halten)") action:@selector(calibrateGyro)]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"AKTIVIERUNG") size:12 strong:YES]];
               NSMutableArray *modes=[NSMutableArray array], *outputs=[NSMutableArray array];
               for(NSInteger i=0;i<3;i++) { UIButton *b=[self overlayButton:@"" action:@selector(gyroDirectChoice:)]; b.tag=200+i; [modes addObject:b]; }
               self.gyroModeChoices=modes; [stack addArrangedSubview:[self buttonRow:modes]];
-              [stack addArrangedSubview:[self overlayLabel:@"GR · Halten / Umschalten  |  GL · Nullpunkt setzen" size:15 strong:YES]];
-              [stack addArrangedSubview:[self overlayLabel:@"GL halten, Controller gerade und ruhig halten, GL loslassen. Kurze Ruhekalibrierung; GL + GR öffnet weiterhin das Overlay." size:13 strong:NO]];
-              [stack addArrangedSubview:[self overlayLabel:@"AUSGABEMODUS" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"GR · Halten / Umschalten  |  GL · Nullpunkt setzen") size:15 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"GL halten, Controller gerade und ruhig halten, GL loslassen. Kurze Ruhekalibrierung; GL + GR öffnet weiterhin das Overlay.") size:13 strong:NO]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"AUSGABEMODUS") size:12 strong:YES]];
               for(NSInteger i=0;i<2;i++) { UIButton *b=[self overlayButton:@"" action:@selector(gyroDirectChoice:)]; b.tag=210+i; [outputs addObject:b]; }
               self.gyroOutputChoices=outputs; [stack addArrangedSubview:[self buttonRow:outputs]];
               [self refreshGyroChoices];
-              [stack addArrangedSubview:[self overlayLabel:@"LIVE-DIAGNOSE" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"LIVE-DIAGNOSE") size:12 strong:YES]];
               self.gyroOutputStatus=[self overlayLabel:@"" size:13 strong:NO]; self.gyroOutputStatus.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
               [stack addArrangedSubview:self.gyroOutputStatus];
               self.gyroAxisXButton=[self overlayButton:@"" action:@selector(gyroChoice:)]; self.gyroAxisYButton=[self overlayButton:@"" action:@selector(gyroChoice:)];
               [stack addArrangedSubview:[self buttonRow:@[self.gyroAxisXButton,self.gyroAxisYButton]]];
               self.gyroSettingsLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.gyroSettingsLabel];
-              NSArray *names=@[@"Empfindlichkeit horizontal",@"Empfindlichkeit vertikal",@"Glättung",@"Totzone"];
+              NSArray *names=@[CLText(@"Empfindlichkeit horizontal"),CLText(@"Empfindlichkeit vertikal"),CLText(@"Glättung"),CLText(@"Totzone")];
               float vals[]={self.gyroGainX,self.gyroGainY,self.gyroSmooth,self.gyroDead};
               for(NSInteger i=0;i<4;i++) { [stack addArrangedSubview:[self overlayLabel:names[i] size:13 strong:NO]]; UISlider *v=[UISlider new]; v.tag=81+i; v.minimumValue=i<2?.1:0; v.maximumValue=i<2?3:(i==2?.9:10); v.value=vals[i]; [v addTarget:self action:@selector(gyroSlider:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:v]; }
-              NSArray *opts=@[@"Horizontal umkehren",@"Vertikal umkehren"];
+              NSArray *opts=@[CLText(@"Horizontal umkehren"),CLText(@"Vertikal umkehren")];
               BOOL states[]={self.gyroInvertX,self.gyroInvertY};
               for(NSInteger i=0;i<2;i++) { UISwitch *v=[UISwitch new]; v.tag=86+i; v.on=states[i]; [v addTarget:self action:@selector(gyroOption:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:[self switchRow:opts[i] control:v]]; }
               [self refreshGyro];
           }
           -(void)buildStats:(UIStackView *)stack {
-              [stack addArrangedSubview:[self overlayLabel:@"LIVE-STATISTIK" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"LIVE-STATISTIK") size:12 strong:YES]];
               self.overlayStats=[self overlayLabel:@"" size:13 strong:NO]; self.overlayStats.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
               [stack addArrangedSubview:self.overlayStats];
           }
@@ -932,7 +1095,7 @@ jobs:
           -(void)refreshMapping {
               NSArray *flags=CLMapFlags(); NSNumber *source=flags[self.mapSource];
               NSNumber *target=self.mapping[source.stringValue] ?: source;
-              NSUInteger dest=[flags indexOfObject:target]; NSString *name=dest==NSNotFound?@"Aus":CLXboxNames()[dest];
+              NSUInteger dest=[flags indexOfObject:target]; NSString *name=dest==NSNotFound?CLText(@"Aus"):CLXboxNames()[dest];
               [self.mapSourceButton setTitle:[@"SW2: " stringByAppendingString:CLPhysicalNames()[self.mapSource]] forState:UIControlStateNormal];
               [self.mapTargetButton setTitle:[@"PC: " stringByAppendingString:name] forState:UIControlStateNormal];
           }
@@ -940,8 +1103,8 @@ jobs:
               [self.mapping removeAllObjects]; [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CLSW2Mapping"]; [self refreshMapping];
           }
           -(void)buildMapping:(UIStackView *)stack {
-              [stack addArrangedSubview:[self overlayLabel:@"TASTENBELEGUNG" size:12 strong:YES]];
-              [stack addArrangedSubview:[self overlayLabel:@"Nintendo-Taste auswählen, dann PC-/Xbox-Taste zuweisen. ZL/ZR bleiben analog zu den Triggern (digital betätigt)." size:13 strong:NO]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"TASTENBELEGUNG") size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"Nintendo-Taste auswählen, dann PC-/Xbox-Taste zuweisen. ZL/ZR bleiben analog zu den Triggern (digital betätigt).") size:13 strong:NO]];
               self.mapSourceButton=[self overlayButton:@"SW2" action:NULL]; self.mapTargetButton=[self overlayButton:@"PC" action:NULL];
               __weak CLSwitch2Stream *weakSelf=self;
               if(@available(iOS 14.0,*)) {
@@ -951,12 +1114,12 @@ jobs:
                       [sources addObject:[UIAction actionWithTitle:CLPhysicalNames()[i] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.mapSource=i; [ss refreshMapping]; }]];
                       [targets addObject:[UIAction actionWithTitle:CLXboxNames()[i] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; if(!ss) return; NSNumber *f=flags[ss.mapSource]; ss.mapping[f.stringValue]=flags[i]; [NSUserDefaults.standardUserDefaults setObject:ss.mapping forKey:@"CLSW2Mapping"]; [ss refreshMapping]; }]];
                   }
-                  [targets addObject:[UIAction actionWithTitle:@"Deaktivieren" image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; if(!ss) return; NSNumber *f=flags[ss.mapSource]; ss.mapping[f.stringValue]=@0; [NSUserDefaults.standardUserDefaults setObject:ss.mapping forKey:@"CLSW2Mapping"]; [ss refreshMapping]; }]];
-                  self.mapSourceButton.menu=[UIMenu menuWithTitle:@"Nintendo-Taste" children:sources]; self.mapSourceButton.showsMenuAsPrimaryAction=YES;
-                  self.mapTargetButton.menu=[UIMenu menuWithTitle:@"PC-Funktion" children:targets]; self.mapTargetButton.showsMenuAsPrimaryAction=YES;
+                  [targets addObject:[UIAction actionWithTitle:CLText(@"Deaktivieren") image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; if(!ss) return; NSNumber *f=flags[ss.mapSource]; ss.mapping[f.stringValue]=@0; [NSUserDefaults.standardUserDefaults setObject:ss.mapping forKey:@"CLSW2Mapping"]; [ss refreshMapping]; }]];
+                  self.mapSourceButton.menu=[UIMenu menuWithTitle:CLText(@"Nintendo-Taste") children:sources]; self.mapSourceButton.showsMenuAsPrimaryAction=YES;
+                  self.mapTargetButton.menu=[UIMenu menuWithTitle:CLText(@"PC-Funktion") children:targets]; self.mapTargetButton.showsMenuAsPrimaryAction=YES;
               }
               [stack addArrangedSubview:[self buttonRow:@[self.mapSourceButton,self.mapTargetButton]]];
-              [stack addArrangedSubview:[self overlayButton:@"Tastenbelegung zurücksetzen" action:@selector(resetMapping)]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Tastenbelegung zurücksetzen") action:@selector(resetMapping)]];
               [self refreshMapping];
           }
           -(int16_t)axis:(int)raw center:(int)center {
@@ -1049,6 +1212,12 @@ jobs:
                   }
               }
           }
+          -(void)changeLanguage {
+              CLSetGerman(!CLGerman());
+              self.badge.accessibilityLabel=CLText(@"Moonlight Overlay öffnen");
+              if(self.status) [self.badge setTitle:[@"◐ SW2 · " stringByAppendingString:CLText(self.status)] forState:UIControlStateNormal];
+              [self closeOverlay]; [self openDiagnostics];
+          }
           -(void)openDiagnostics {
               if(!self.running || self.overlay || !self.host.view) return;
               [self resetGyroMotion];
@@ -1071,13 +1240,13 @@ jobs:
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V11" size:21 strong:YES];
-              UIButton *close=[self overlayButton:@"Fertig" action:@selector(closeOverlay)];
-              UIButton *back=[self overlayButton:@"Stream-Menü" action:@selector(leaveLibrary)];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V12" size:21 strong:YES];
+              UIButton *close=[self overlayButton:CLText(@"Fertig") action:@selector(closeOverlay)];
+              UIButton *back=[self overlayButton:CLText(@"Stream-Menü") action:@selector(leaveLibrary)];
               UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,back,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
               [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
               header.translatesAutoresizingMaskIntoConstraints=NO; [panel addSubview:header];
-              self.tabs=[[UISegmentedControl alloc] initWithItems:@[@"Übersicht",@"Controller",@"Gyro",@"Stream",@"Diagnose"]];
+              self.tabs=[[UISegmentedControl alloc] initWithItems:@[CLText(@"Übersicht"),@"Controller",@"Gyro",@"Stream",CLText(@"Diagnose")]];
               self.tabs.selectedSegmentIndex=0;
               self.tabs.selectedSegmentTintColor=[UIColor colorWithRed:.19 green:.42 blue:.76 alpha:1];
               [self.tabs setTitleTextAttributes:@{NSForegroundColorAttributeName:UIColor.whiteColor,NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
@@ -1096,36 +1265,37 @@ jobs:
                 [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
               UIStackView *overview=[self newPage], *controller=[self newPage], *gyro=[self newPage], *quality=[self newPage], *diagnose=[self newPage];
               self.tabPages=@[overview,controller,gyro,quality,diagnose]; for(UIStackView *page in self.tabPages) [stack addArrangedSubview:page];
-              [overview addArrangedSubview:[self overlayLabel:self.config.appName ?: @"Aktiver Stream" size:26 strong:YES]];
+              [overview addArrangedSubview:[self overlayLabel:self.config.appName ?: CLText(@"Aktiver Stream") size:26 strong:YES]];
               self.summaryStatus=[self overlayLabel:@"" size:15 strong:YES]; [overview addArrangedSubview:self.summaryStatus];
               self.summaryConfig=[self overlayLabel:@"" size:17 strong:YES]; [overview addArrangedSubview:self.summaryConfig];
               [self buildStats:overview];
-              UIButton *resume=[self overlayButton:@"▶  Weiterspielen" action:@selector(closeOverlay)]; resume.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
+              UIButton *resume=[self overlayButton:CLText(@"▶  Weiterspielen") action:@selector(closeOverlay)]; resume.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
               [overview addArrangedSubview:resume];
-              [overview addArrangedSubview:[self overlayButton:@"Zurück zum Stream-Menü (Stream trennen)" action:@selector(leaveLibrary)]];
-              [overview addArrangedSubview:[self overlayLabel:@"Overlay-Hintergrund" size:13 strong:YES]];
+              [overview addArrangedSubview:[self overlayButton:CLText(@"Zurück zum Stream-Menü (Stream trennen)") action:@selector(leaveLibrary)]];
+              [overview addArrangedSubview:[self overlayButton:CLText(@"Sprache: Deutsch / English") action:@selector(changeLanguage)]];
+              [overview addArrangedSubview:[self overlayLabel:CLText(@"Overlay-Hintergrund") size:13 strong:YES]];
               UISlider *shadeSlider=[UISlider new]; shadeSlider.minimumValue=.15; shadeSlider.maximumValue=.85; shadeSlider.value=alpha; [shadeSlider addTarget:self action:@selector(changeShade:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:shadeSlider];
               UISwitch *quiet=[UISwitch new]; quiet.on=[defaults boolForKey:@"CLSW2HideBadge"]; [quiet addTarget:self action:@selector(changeBadge:) forControlEvents:UIControlEventValueChanged];
-              [overview addArrangedSubview:[self switchRow:@"Statusanzeige abblenden" control:quiet]];
+              [overview addArrangedSubview:[self switchRow:CLText(@"Statusanzeige abblenden") control:quiet]];
               UISwitch *touchButtons=[UISwitch new]; touchButtons.on=[defaults boolForKey:@"CLSW2TouchButtons"];
-              [touchButtons addTarget:self action:@selector(changeTouchButtons:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:@"Bildschirmtasten anzeigen" control:touchButtons]];
-              UISwitch *net=[UISwitch new]; net.on=CLNetworkHUD(); [net addTarget:self action:@selector(changeNetworkHUD:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:@"Netzwerkinfo im Stream anzeigen" control:net]];
-              [overview addArrangedSubview:[self overlayLabel:@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück" size:12 strong:NO]];
+              [touchButtons addTarget:self action:@selector(changeTouchButtons:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:CLText(@"Bildschirmtasten anzeigen") control:touchButtons]];
+              UISwitch *net=[UISwitch new]; net.on=CLNetworkHUD(); [net addTarget:self action:@selector(changeNetworkHUD:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:CLText(@"Netzwerkinfo im Stream anzeigen") control:net]];
+              [overview addArrangedSubview:[self overlayLabel:CLText(@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück") size:12 strong:NO]];
               stack=controller;
               [stack addArrangedSubview:[self overlayLabel:@"SWITCH 2 PRO CONTROLLER" size:12 strong:YES]];
               self.overlayStatus=[self overlayLabel:@"" size:19 strong:YES]; [stack addArrangedSubview:self.overlayStatus];
               self.overlayInputs=[self overlayLabel:@"" size:14 strong:NO]; self.overlayInputs.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
               [stack addArrangedSubview:self.overlayInputs];
-              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Neu verbinden" action:@selector(overlayReconnect)],[self overlayButton:@"Kalibrieren" action:@selector(overlayCalibrate)]]]];
+              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:CLText(@"Neu verbinden") action:@selector(overlayReconnect)],[self overlayButton:CLText(@"Kalibrieren") action:@selector(overlayCalibrate)]]]];
               self.gameRumbleSwitch=[UISwitch new]; self.gameRumbleSwitch.on=self.gameRumbleEnabled;
               [self.gameRumbleSwitch addTarget:self action:@selector(toggleGameRumble:) forControlEvents:UIControlEventValueChanged];
-              [stack addArrangedSubview:[self switchRow:@"Spiel-Vibration (experimentell)" control:self.gameRumbleSwitch]];
+              [stack addArrangedSubview:[self switchRow:CLText(@"Spiel-Vibration (experimentell)") control:self.gameRumbleSwitch]];
               self.gameRumbleLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.gameRumbleLabel];
               self.rumbleModeButton=[self overlayButton:@"" action:NULL];
               if(@available(iOS 14.0,*)) {
                   __weak CLSwitch2Stream *weakRumble=self;
                   NSMutableArray *options=[NSMutableArray array];
-                  NSArray *names=@[@"HD · 3 Samples",@"HD · Kompatibilitätsmodus",@"Presets (v5)"];
+                  NSArray *names=@[@"HD · 3 Samples",CLText(@"HD · Kompatibilitätsmodus"),@"Presets (v5)"];
                   for(NSInteger i=0;i<3;i++) {
                       [options addObject:[UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *a){
                           CLSwitch2Stream *ss=weakRumble; if(!ss) return;
@@ -1133,7 +1303,7 @@ jobs:
                           ss.rumbleMode=i; [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"CLSW2RumbleMode"]; [ss updateRumbleUI];
                       }]];
                   }
-                  self.rumbleModeButton.menu=[UIMenu menuWithTitle:@"Vibrationsmodus (experimentell)" children:options];
+                  self.rumbleModeButton.menu=[UIMenu menuWithTitle:CLText(@"Vibrationsmodus (experimentell)") children:options];
                   self.rumbleModeButton.showsMenuAsPrimaryAction=YES;
               }
               [stack addArrangedSubview:self.rumbleModeButton];
@@ -1141,21 +1311,21 @@ jobs:
               UISlider *rumble=[UISlider new]; rumble.minimumValue=0; rumble.maximumValue=150; rumble.value=self.rumblePercent;
               [rumble addTarget:self action:@selector(changeRumbleStrength:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:rumble];
               [self updateRumbleUI];
-              [stack addArrangedSubview:[self overlayButton:@"Vibration testen" action:@selector(overlayRumble)]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Vibration testen") action:@selector(overlayRumble)]];
               [self buildQuality:quality];
               [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
-              self.deadLabel=[self overlayLabel:[NSString stringWithFormat:@"Stick-Totzone · %ld",(long)self.deadZone] size:15 strong:YES]; [stack addArrangedSubview:self.deadLabel];
+              self.deadLabel=[self overlayLabel:[NSString stringWithFormat:CLText(@"Stick-Totzone · %ld"),(long)self.deadZone] size:15 strong:YES]; [stack addArrangedSubview:self.deadLabel];
               UISlider *dead=[UISlider new]; dead.minimumValue=0; dead.maximumValue=450; dead.value=self.deadZone; [dead addTarget:self action:@selector(changeDead:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:dead];
-              self.gainLabel=[self overlayLabel:[NSString stringWithFormat:@"Empfindlichkeit · %.0f %%",100*self.gain] size:15 strong:YES]; [stack addArrangedSubview:self.gainLabel];
+              self.gainLabel=[self overlayLabel:[NSString stringWithFormat:CLText(@"Empfindlichkeit · %.0f %%"),100*self.gain] size:15 strong:YES]; [stack addArrangedSubview:self.gainLabel];
               UISlider *gain=[UISlider new]; gain.minimumValue=.5; gain.maximumValue=1.5; gain.value=self.gain; [gain addTarget:self action:@selector(changeGain:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:gain];
-              [stack addArrangedSubview:[self overlayButton:@"Standardwerte" action:@selector(overlayDefaults)]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Standardwerte") action:@selector(overlayDefaults)]];
               [self buildMapping:stack];
               [self buildGyro:gyro];
               stack=diagnose;
-              [stack addArrangedSubview:[self overlayLabel:@"DIAGNOSE" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"DIAGNOSE") size:12 strong:YES]];
               self.overlayLog=[self overlayLabel:@"" size:12 strong:NO]; self.overlayLog.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.overlayLog];
-              [stack addArrangedSubview:[self overlayButton:@"Diagnose kopieren" action:@selector(overlayCopy)]];
-              [stack addArrangedSubview:[self overlayLabel:@"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream." size:12 strong:NO]];
+              [stack addArrangedSubview:[self overlayButton:CLText(@"Diagnose kopieren") action:@selector(overlayCopy)]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream.") size:12 strong:NO]];
               [self tabChanged:self.tabs]; [self refreshOverlay];
           }
           -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid {
@@ -1170,7 +1340,7 @@ jobs:
           -(BOOL)sendSample:(uint8_t)sample {
               uint8_t b[]={0x0a,0x91,1,2,0,4,0,0,sample,0,0,0};
               BOOL ok=[self writeBytes:b length:sizeof(b) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
-              [self note:ok? [NSString stringWithFormat:@"Rumble TX %u",sample]:@"Rumble: Kanal nicht verfügbar"];
+              [self note:ok? [NSString stringWithFormat:@"Rumble TX %u",sample]:CLText(@"Rumble: Kanal nicht verfügbar")];
               return ok;
           }
           -(void)initialize:(NSUInteger)index generation:(NSUInteger)g {
@@ -1182,9 +1352,9 @@ jobs:
                 {0x0c,0x91,1,4,0,4,0,0,0x27,0,0,0},
                 {3,0x91,1,0x0a,0,4,0,0,9,0,0,0}};
               static const NSUInteger sizes[]={8,8,16,12,12,12};
-              if(!self.channels[@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"]) { [self show:@"Befehlskanal fehlt"]; return; }
+              if(!self.channels[@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"]) { [self show:CLText(@"Befehlskanal fehlt")]; return; }
               BOOL ok=[self writeBytes:packets[index] length:sizes[index] channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
-              if(ok) [self note:[NSString stringWithFormat:@"Initialisierung %lu/6",(unsigned long)(index+1)]];
+              if(ok) [self note:[NSString stringWithFormat:CLText(@"Initialisierung %lu/6"),(unsigned long)(index+1)]];
               __weak CLSwitch2Stream *weakSelf=self;
               dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [weakSelf initialize:index+(ok?1:0) generation:g]; });
           }
@@ -1213,9 +1383,9 @@ jobs:
               self.gyroNativeLast=0; self.gyroLast=0; self.gyroHaveClock=NO; self.gyroCalibrated=NO; self.gyroPackets=0; [self resetGyroMotion];
               self.deadZone=[defaults objectForKey:@"CLSW2DeadZone"]?MAX(0,MIN(450,[defaults integerForKey:@"CLSW2DeadZone"])):160;
               self.gain=[defaults objectForKey:@"CLSW2Gain"]?fmaxf(.5,fminf(1.5,[defaults floatForKey:@"CLSW2Gain"])):1; self.lockedUntilNeutral=NO;
-              if(!self.menuOnly) [self installBadge]; self.menuArmed=NO; self.uiHeld=0; [self show:@"Bluetooth startet"];
+              if(!self.menuOnly) [self installBadge]; self.menuArmed=NO; self.uiHeld=0; [self show:CLText(@"Bluetooth startet")];
               if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]) {
-                  [self show:@"Bluetooth-Datenschutztext fehlt"];
+                  [self show:CLText(@"Bluetooth-Datenschutztext fehlt")];
                   return;
               }
               self.running=YES;
@@ -1233,7 +1403,7 @@ jobs:
                   if(s.gameSampleActive && (!s.lastGameEvent || -[s.lastGameEvent timeIntervalSinceNow]>1.1 || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || s.overlay || !s.lastReport || -[s.lastReport timeIntervalSinceNow]>.35)) [s stopGameRumble];
                   [s refreshOverlay];
                   if(s.pad && !s.reports && s.attemptTime && -[s.attemptTime timeIntervalSinceNow]>20) {
-                      [s show:@"Timeout – erneut suchen"]; [s.rejected addObject:s.pad.identifier];
+                      [s show:CLText(@"Timeout – erneut suchen")]; [s.rejected addObject:s.pad.identifier];
                       [s.central cancelPeripheralConnection:s.pad]; s.attemptTime=nil;
                   }
                   if(s.arrived && !s.neutralSent &&
@@ -1259,7 +1429,7 @@ jobs:
           }
           -(void)scan {
               if(self.running && !self.pad && self.central.state==CBManagerStatePoweredOn) {
-                  [self show:@"Suche – SYNC halten"];
+                  [self show:CLText(@"Suche – SYNC halten")];
                   [self.central scanForPeripheralsWithServices:nil options:@{CBCentralManagerScanOptionAllowDuplicatesKey:@YES}];
               }
           }
@@ -1271,7 +1441,7 @@ jobs:
                   CBPeripheral *p=uuid?[[central retrievePeripheralsWithIdentifiers:@[uuid]] firstObject]:nil;
                   if(p && !self.pad) {
                       self.pad=p; self.generation++; self.attemptTime=[NSDate date]; self.reports=0; self.setupStarted=NO;
-                      [self show:@"Verbinde bekannten Controller"]; [central connectPeripheral:p options:nil];
+                      [self show:CLText(@"Verbinde bekannten Controller")]; [central connectPeripheral:p options:nil];
                   } else [self scan];
               }
               else [self show:[NSString stringWithFormat:@"Bluetooth Status %ld",(long)central.state]];
@@ -1285,7 +1455,7 @@ jobs:
               BOOL named=[name localizedCaseInsensitiveContainsString:@"Pro Controller"];
               if((!exact && !named) || [self.rejected containsObject:p.identifier]) return;
               self.generation++; self.attemptTime=[NSDate date]; self.reports=0; self.setupStarted=NO;
-              [self show:[NSString stringWithFormat:@"Gefunden (%@)",exact?@"BLE-ID":@"Name"]];
+              [self show:[NSString stringWithFormat:CLText(@"Gefunden (%@)"),exact?@"BLE-ID":@"Name"]];
               [self note:[NSString stringWithFormat:@"%@ RSSI %@",name,rssi]];
               [central stopScan]; self.pad=p;
               [central connectPeripheral:p options:nil];
@@ -1294,7 +1464,7 @@ jobs:
           -(void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)p {
               if(!self.running || central!=self.central || p!=self.pad) return;
               self.channels=[NSMutableDictionary dictionary]; self.calibrated=NO;
-              [self show:@"BLE verbunden – Dienste"];
+              [self show:CLText(@"BLE verbunden – Dienste")];
               p.delegate=self;
               [p discoverServices:@[[CBUUID UUIDWithString:@"00C5AF5D-1964-4E30-8F51-1956F96BD280"],[CBUUID UUIDWithString:@"AB7DE9BE-89FE-49AD-828F-118F09DF7FD0"]]];
           }
@@ -1307,14 +1477,14 @@ jobs:
               [self scan];
           }
           -(void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
-              if(c==self.central) { [self note:error.localizedDescription ?: @"BLE getrennt"]; [self lost:p]; }
+              if(c==self.central) { [self note:error.localizedDescription ?: CLText(@"BLE getrennt")]; [self lost:p]; }
           }
           -(void)centralManager:(CBCentralManager *)c didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
-              if(c==self.central) { [self note:error.localizedDescription ?: @"BLE getrennt"]; [self lost:p]; }
+              if(c==self.central) { [self note:error.localizedDescription ?: CLText(@"BLE getrennt")]; [self lost:p]; }
           }
           -(void)peripheral:(CBPeripheral *)p didDiscoverServices:(NSError *)error {
               if(!self.running || p!=self.pad) return;
-              if(error || !p.services.count) { [self note:error.localizedDescription ?: @"Keine Dienste"]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
+              if(error || !p.services.count) { [self note:error.localizedDescription ?: CLText(@"Keine Dienste")]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
               self.remainingServices=p.services.count;
               for(CBService *s in p.services) { [self note:s.UUID.UUIDString]; [p discoverCharacteristics:nil forService:s]; }
           }
@@ -1323,7 +1493,7 @@ jobs:
               for(CBCharacteristic *c in s.characteristics) self.channels[c.UUID.UUIDString.uppercaseString]=c;
               if(--self.remainingServices>0) return;
               CBCharacteristic *native=self.channels[@"7492866C-EC3E-4619-8258-32755FFCC0F8"];
-              if(!native) { [self note:@"Kein nativer SW2-Kanal"]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
+              if(!native) { [self note:CLText(@"Kein nativer SW2-Kanal")]; [self.rejected addObject:p.identifier]; [self.central cancelPeripheralConnection:p]; return; }
               CBCharacteristic *enable=self.channels[@"00C5AF5D-1964-4E30-8F51-1956F96BD282"];
               if(enable && (enable.properties & CBCharacteristicPropertyWrite)) {
                   const uint8_t value[]={1,0}; [p writeValue:[NSData dataWithBytes:value length:sizeof(value)] forCharacteristic:enable type:CBCharacteristicWriteWithResponse];
@@ -1332,16 +1502,16 @@ jobs:
                   CBCharacteristic *reply=self.channels[uuid]; if(reply) [p setNotifyValue:YES forCharacteristic:reply];
               }
               [p setNotifyValue:YES forCharacteristic:native];
-              [self show:@"SW2 erkannt – warte auf Daten"];
+              [self show:CLText(@"SW2 erkannt – warte auf Daten")];
               NSUInteger g=self.generation;
               __weak CLSwitch2Stream *weakSelf=self;
               dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                   CLSwitch2Stream *s=weakSelf; if(!s || s.generation!=g || s.reports || s.setupStarted) return;
-                  s.setupStarted=YES; [s show:@"Initialisierung"]; [s initialize:0 generation:g];
+                  s.setupStarted=YES; [s show:CLText(@"Initialisierung")]; [s initialize:0 generation:g];
               });
           }
           -(void)peripheral:(CBPeripheral *)p didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
-              if(p==self.pad) [self note:[NSString stringWithFormat:@"Notify %@: %@",c.UUID.UUIDString,error.localizedDescription ?: (c.isNotifying?@"OK":@"Aus")]];
+              if(p==self.pad) [self note:[NSString stringWithFormat:@"Notify %@: %@",c.UUID.UUIDString,error.localizedDescription ?: (c.isNotifying?@"OK":CLText(@"Aus"))]];
           }
           -(void)peripheral:(CBPeripheral *)p didWriteValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
               if(p==self.pad) [self note:[NSString stringWithFormat:@"Write %@: %@",c.UUID.UUIDString,error.localizedDescription ?: @"OK"]];
@@ -1356,12 +1526,12 @@ jobs:
                   if(self.gyroNativeLast && NSProcessInfo.processInfo.systemUptime-self.gyroNativeLast<.12) return;
                   s=m.input;
               } else if([uuid isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) {
-                  if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
+                  if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:CLText(@"Paketlänge %lu"),(unsigned long)c.value.length]]; return; }
                   self.gyroNativeLast=NSProcessInfo.processInfo.systemUptime;
               } else return;
               self.latest=s; self.reports++; if(self.reports==1) {
                   [NSUserDefaults.standardUserDefaults setObject:p.identifier.UUIDString forKey:@"CLSW2PeripheralID"];
-                  [self show:self.menuOnly?@"Controller verbunden":@"Eingaben empfangen"];
+                  [self show:self.menuOnly?CLText(@"Controller verbunden"):CLText(@"Eingaben empfangen")];
                   if(self.gyroEnabled && !self.menuOnly) [self configureGyro];
               }
               self.lastReport=[NSDate date];
@@ -1376,9 +1546,9 @@ jobs:
               if(!self.arrived) {
                   uint32_t supported=PLAY_FLAG|BACK_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG|LB_FLAG|RB_FLAG|LS_CLK_FLAG|RS_CLK_FLAG|A_FLAG|B_FLAG|X_FLAG|Y_FLAG|SPECIAL_FLAG;
                   int result=LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,LI_CCAP_RUMBLE);
-                  if(result!=0) { if(self.reports%40==1) [self show:[NSString stringWithFormat:@"Host-Anmeldung: %d",result]]; return; }
+                  if(result!=0) { if(self.reports%40==1) [self show:[NSString stringWithFormat:CLText(@"Host-Anmeldung: %d"),result]]; return; }
                   self.arrived=YES;
-                  [self show:@"Verbunden – bereit"];
+                  [self show:CLText(@"Verbunden – bereit")];
               }
               if(!self.calibrated) {
                   // Leave both sticks untouched until connected; reject an obviously deflected axis.
@@ -1527,8 +1697,8 @@ jobs:
           layout,n=re.subn(r"(-\s*\(void\)\s*setLevel:\s*\(OnScreenControlsLevel\)\s*level\s*\{)",r'\1\n    if ([NSUserDefaults.standardUserDefaults objectForKey:@"CLSW2TouchButtons"] && ![NSUserDefaults.standardUserDefaults boolForKey:@"CLSW2TouchButtons"]) level=OnScreenControlsLevelOff;',layout,count=1)
           if n!=1: raise SystemExit("Missing on-screen control level setter")
           osc.write_text(layout)
-          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nextern NSDictionary *CLQuality(void);\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=@"SYNC halten";\nstatic BOOL CLSW2ControllerFocus=NO;\n'
-          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLSW2MenuStatus ?: @"SYNC halten";\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:@"SW2 V11 · %@  |  A: Öffnen · B: Hosts",status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    CGRect b=UIScreen.mainScreen.nativeBounds; NSNumber *w=@((int)MAX(b.size.width,b.size.height)), *h=@((int)MIN(b.size.width,b.size.height));\n    NSArray *profiles=@[\n       @[[NSString stringWithFormat:@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s",w,h],w,h,@60,@35],\n       @[@"Sparsam · 720p / 30 · 4 Mbit/s",@1280,@720,@30,@4],\n       @[@"Ausgewogen · 1080p / 60 · 12 Mbit/s",@1920,@1080,@60,@12],\n       @[@"Heimnetz · 1440p / 60 · 30 Mbit/s",@2560,@1440,@60,@30],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=CLQuality();\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:@"Moonlight-Standard" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    NSString *current=[saved[@"enabled"] boolValue]?[NSString stringWithFormat:@"%@ × %@",saved[@"width"],saved[@"height"]]:@"Qualität";\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:current style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:@"Profil für nächsten Stream" children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201) [items addObject:item];\n    [items addObject:quality]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
+          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nextern NSDictionary *CLQuality(void);\nextern NSString *CLText(NSString *);\nextern BOOL CLGerman(void);\nextern void CLSetGerman(BOOL);\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=nil;\nstatic BOOL CLSW2ControllerFocus=NO;\n'
+          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLText(CLSW2MenuStatus) ?: CLText(@"SYNC halten");\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:CLText(@"SW2 V12 · %@  |  A: Öffnen · B: Hosts"),status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    CGRect b=UIScreen.mainScreen.nativeBounds; NSNumber *w=@((int)MAX(b.size.width,b.size.height)), *h=@((int)MIN(b.size.width,b.size.height));\n    NSArray *profiles=@[\n       @[[NSString stringWithFormat:CLText(@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s"),w,h],w,h,@60,@35],\n       @[CLText(@"Sparsam · 720p / 30 · 4 Mbit/s"),@1280,@720,@30,@4],\n       @[CLText(@"Ausgewogen · 1080p / 60 · 12 Mbit/s"),@1920,@1080,@60,@12],\n       @[CLText(@"Heimnetz · 1440p / 60 · 30 Mbit/s"),@2560,@1440,@60,@30],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=CLQuality();\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:CLText(@"Moonlight-Standard") image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    NSString *current=[saved[@"enabled"] boolValue]?[NSString stringWithFormat:@"%@ × %@",saved[@"width"],saved[@"height"]]:CLText(@"Qualität");\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:current style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:CLText(@"Profil für nächsten Stream") children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201 && item.tag!=78202) [items addObject:item];\n    [items addObject:quality];\n    UIAction *english=[UIAction actionWithTitle:@"English" image:nil identifier:nil handler:^(UIAction *action){\n        CLSetGerman(NO); [weakSelf clSW2InstallQuality]; [weakSelf clSW2MenuPrompt];\n        weakSelf.title=CLText(weakSelf.title);\n    }];\n    UIAction *german=[UIAction actionWithTitle:@"Deutsch" image:nil identifier:nil handler:^(UIAction *action){\n        CLSetGerman(YES); [weakSelf clSW2InstallQuality]; [weakSelf clSW2MenuPrompt];\n        weakSelf.title=CLText(weakSelf.title);\n    }];\n    english.state=CLGerman()?UIMenuElementStateOff:UIMenuElementStateOn;\n    german.state=CLGerman()?UIMenuElementStateOn:UIMenuElementStateOff;\n    UIBarButtonItem *language=[[UIBarButtonItem alloc] initWithTitle:CLGerman()?@"DE":@"EN" style:UIBarButtonItemStylePlain target:nil action:nil];\n    language.tag=78202; language.tintColor=quality.tintColor;\n    language.menu=[UIMenu menuWithTitle:CLText(@"Sprache") children:@[english,german]];\n    [items addObject:language]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
 
           main=root/"Limelight/ViewControllers/MainFrameViewController.m"
           m=main.read_text()
@@ -1540,7 +1710,7 @@ jobs:
           m=m.replace("0.122 green:0.129 blue:0.141","0.055 green:0.085 blue:0.135")
           m=m.replace('self.title = _selectedHost.name;', 'self.title = [NSString stringWithFormat:@"Moonlight SW2 · %@", _selectedHost.name];')
           m=m.replace('self.title = @"Select Host";','self.title = @"Moonlight SW2 · PCs";')
-          m=m.replace('self.title = @"Searching for PCs on your network...";','self.title = @"Moonlight SW2 · Suche nach PCs";')
+          m=m.replace('self.title = @"Searching for PCs on your network...";','self.title = CLText(@"Moonlight SW2 · Suche nach PCs");')
           mreplace(r"(\[super viewDidAppear:animated\];)",r"\1\n#if !TARGET_OS_TV\n    [self clSW2ActivateMenu]; [self clSW2ResumeIfRequested];\n#endif")
           mreplace(r"(-\s*\(void\)\s*viewDidDisappear:\s*\(BOOL\)\s*animated\s*\{\s*\[super viewDidDisappear:animated\];)",r"\1\n#if !TARGET_OS_TV\n    CLSW2StopMenu();\n#endif")
           mreplace(r"(\[super viewDidLayoutSubviews\];)",r"\1\n#if !TARGET_OS_TV\n    [self clSW2ApplyMenuTheme];\n#endif")
@@ -1556,8 +1726,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="11"
-          info["CFBundleShortVersionString"]="11.0"
+          info["CFBundleVersion"]="12"
+          info["CFBundleShortVersionString"]="12.0"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -1644,7 +1814,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v11
+          name: Moonlight-SW2-v12
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
