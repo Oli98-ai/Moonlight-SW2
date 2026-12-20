@@ -160,166 +160,187 @@ jobs:
           #include "Switch2Decode.h"
 
           // SW2 interface language, independent of the iOS language. English by default.
-          BOOL CLGerman(void) { return [[NSUserDefaults.standardUserDefaults stringForKey:@"CLSW2Language"] isEqualToString:@"de"]; }
-          void CLSetGerman(BOOL german) { [NSUserDefaults.standardUserDefaults setObject:german?@"de":@"en" forKey:@"CLSW2Language"]; }
+          NSString *CLLanguage(void) {
+              NSString *lang=[NSUserDefaults.standardUserDefaults stringForKey:@"CLSW2Language"];
+              return [@[@"de",@"es"] containsObject:lang ?: @"en"]?lang:@"en";
+          }
+          void CLSetLanguage(NSString *lang) {
+              if([@[@"en",@"de",@"es"] containsObject:lang ?: @""]) [NSUserDefaults.standardUserDefaults setObject:lang forKey:@"CLSW2Language"];
+          }
           NSString *CLText(NSString *value) {
               if(!value) return nil;
-              static NSDictionary<NSString *,NSString *> *en, *de;
+              static NSDictionary<NSString *,NSArray<NSString *> *> *canonical, *aliases;
               static dispatch_once_t once;
               dispatch_once(&once, ^{
-                  en=@{
-                  @"Moonlight Overlay öffnen": @"Open Moonlight overlay",
-                  @"● Controller verbunden": @"● Controller connected",
-                  @"Controller nicht verbunden": @"Controller disconnected",
-                  @"%@  ·  %lu Pakete": @"%@  ·  %lu packets",
-                  @"Nicht verbunden": @"Not connected",
-                  @"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X": @"LEFT  %u / %u     RIGHT  %u / %u\nButtons: %02X %02X %02X",
-                  @"Noch keine aktuellen Eingaben. SYNC am Controller halten.": @"No recent input. Hold SYNC on your controller.",
-                  @"Noch keine Stream-Statistik verfügbar.": @"No stream statistics yet.",
-                  @"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@": @"Rumble: %lu events · %lu native TX · %lu presets\n%@",
-                  @"Nativer BLE-Kanal verfügbar": @"Native BLE channel available",
-                  @"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback": @"Native BLE channel unavailable; preset fallback",
-                  @"Noch keine Diagnose.": @"No diagnostics yet.",
-                  @"Kalibrierung: keine aktuellen Eingaben": @"Calibration: no recent input",
-                  @"Kalibrierung: Sticks zuerst loslassen": @"Calibration: release both sticks first",
-                  @"Stick-Mittelpunkte neu kalibriert": @"Stick centers recalibrated",
-                  @"HD · Kompatibilitätsmodus": @"HD · Compatibility mode",
-                  @"Vibrationsstärke · %ld %%": @"Vibration strength · %ld %%",
-                  @"Vibration: erst Controller verbinden": @"Rumble: connect controller first",
-                  @"Vibration: Stärke ist 0": @"Rumble: strength is 0",
-                  @"HD-Test: links, dann rechts": @"HD test: left, then right",
-                  @"%@\nPakete: %lu\n%@": @"%@\nPackets: %lu\n%@",
-                  @"Diagnose in Zwischenablage kopiert": @"Diagnostics copied to clipboard",
-                  @"Stick-Totzone · %ld": @"Stick deadzone · %ld",
-                  @"Empfindlichkeit · %.0f %%": @"Sensitivity · %.0f %%",
-                  @"Standardwerte wiederhergestellt": @"Defaults restored",
-                  @"Codec: HEVC bevorzugt": @"Codec: Prefer HEVC",
-                  @"Codec: Moonlight-Standard": @"Codec: Moonlight default",
-                  @"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.": @"If network issues persist, the bitrate can be reduced for the next stream.",
-                  @"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@": @"Active stream: %d × %d · %d FPS · %.1f Mbit/s\n%@",
-                  @"Auswahl gespeichert – gilt beim nächsten Stream.": @"Selection saved – applies to the next stream.",
-                  @"Moonlight-Standardwerte beim nächsten Stream.": @"Moonlight defaults for the next stream.",
-                  @"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.": @"Moonlight reports a weak connection. Quality can be reduced.",
-                  @"Verbindung stabil. Keine Anpassung erforderlich.": @"Connection stable. No adjustment needed.",
-                  @"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt.": @"Weak network: %d Mbit/s saved for the next stream. Reconnect when ready.",
-                  @"STREAM-QUALITÄT": @"STREAM QUALITY",
-                  @"Eigene Qualität verwenden": @"Use custom quality",
-                  @"Sparsam": @"Data saver",
-                  @"Ausgewogen": @"Balanced",
-                  @"Heimnetz": @"Home network",
-                  @"iPad nativ · 35 Mbit/s": @"Native iPad · 35 Mbit/s",
-                  @"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen.": @"4:3 resolutions require a compatible PC or virtual display. Select the same resolution in the game if needed.",
-                  @"Auflösung": @"Resolution",
-                  @"iPad nativ · ": @"Native iPad · ",
-                  @"Bildrate": @"Frame rate",
-                  @"Moonlight-Standard": @"Moonlight default",
-                  @"HEVC bevorzugen (H.264-Fallback)": @"Prefer HEVC (H.264 fallback)",
-                  @"Video-Codec für nächsten Stream": @"Video codec for next stream",
-                  @"PC-Auflösung anpassen": @"Adjust PC resolution",
-                  @"Netz-Automatik (nächster Stream)": @"Network auto-adjust (next stream)",
-                  @"Ton auch am PC abspielen": @"Play audio on PC too",
-                  @"Übernehmen & neu verbinden": @"Apply & reconnect",
-                  @"Gyro: gemeinsamer BLE-Kanal abonniert": @"Gyro: subscribed to shared BLE channel",
-                  @"Gyro: teste 0x05 ohne nativen Kanal": @"Gyro: testing 0x05 without native channel",
-                  @"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden.": @"Gyro: no 0x05 packet; native channel restored. Reconnect if needed.",
-                  @"Gyro: gemeinsamer Kanal fehlt": @"Gyro: shared channel missing",
-                  @"Gyro: BLE-Sensor erneut starten": @"Gyro: restarting BLE sensor",
-                  @"Gyro: erst Sensordaten empfangen": @"Gyro: receive sensor data first",
-                  @"Gyro: Ruhekalibrierung OK": @"Gyro: stationary calibration OK",
-                  @"Gyro: GL · Nullpunkt neu setzen": @"Gyro: GL · reset zero point",
-                  @"Aus": @"Off",
-                  @"Warte auf 0x05-Sensordaten": @"Waiting for 0x05 sensor data",
-                  @"Still halten – Kalibrierung…": @"Hold still – calibrating…",
-                  @"Bereit": @"Ready",
-                  @"Sensordaten vorhanden · bitte kalibrieren": @"Sensor data available · please calibrate",
-                  @"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s": @"%@ · %lu IMU samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s",
-                  @"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s": @"X %.2f× · Y %.2f× · Smoothing %.0f %% · Deadzone %.1f°/s",
-                  @"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete": @"Stick preview (no PC input): %+.0f %% / %+.0f %%\nLast stick send: %d / %d · Result %d\nPeak X/Y: %d / %d · %lu active stick packets",
-                  @"Vertikal: %@": @"Vertical: %@",
-                  @"Halten": @"Hold",
-                  @"Umschalten": @"Toggle",
-                  @"Immer an": @"Always on",
-                  @"Maus": @"Mouse",
-                  @"Rechter Stick": @"Right stick",
-                  @"GYRO-AIMING · EXPERIMENTELL": @"GYRO AIMING · EXPERIMENTAL",
-                  @"Gyroskop aktivieren": @"Enable gyro",
-                  @"Gyro kalibrieren (still halten)": @"Calibrate gyro (hold still)",
-                  @"AKTIVIERUNG": @"ACTIVATION",
-                  @"GR · Halten / Umschalten  |  GL · Nullpunkt setzen": @"GR · Hold / Toggle  |  GL · Reset zero point",
-                  @"GL halten, Controller gerade und ruhig halten, GL loslassen. Kurze Ruhekalibrierung; GL + GR öffnet weiterhin das Overlay.": @"Hold GL, straighten the controller and hold still, then release GL. Brief calibration; GL + GR still opens the overlay.",
-                  @"AUSGABEMODUS": @"OUTPUT MODE",
-                  @"LIVE-DIAGNOSE": @"LIVE DIAGNOSTICS",
-                  @"Empfindlichkeit horizontal": @"Horizontal sensitivity",
-                  @"Empfindlichkeit vertikal": @"Vertical sensitivity",
-                  @"Glättung": @"Smoothing",
-                  @"Totzone": @"Deadzone",
-                  @"Horizontal umkehren": @"Invert horizontal",
-                  @"Vertikal umkehren": @"Invert vertical",
-                  @"LIVE-STATISTIK": @"LIVE STATISTICS",
-                  @"TASTENBELEGUNG": @"BUTTON MAPPING",
-                  @"Nintendo-Taste auswählen, dann PC-/Xbox-Taste zuweisen. ZL/ZR bleiben analog zu den Triggern (digital betätigt).": @"Select a Nintendo button, then assign a PC/Xbox button. ZL/ZR remain mapped to the triggers (digital input).",
-                  @"Deaktivieren": @"Disable",
-                  @"Nintendo-Taste": @"Nintendo button",
-                  @"PC-Funktion": @"PC function",
-                  @"Tastenbelegung zurücksetzen": @"Reset button mapping",
-                  @"Fertig": @"Done",
-                  @"Stream-Menü": @"Stream menu",
-                  @"Übersicht": @"Overview",
-                  @"Diagnose": @"Diagnostics",
-                  @"Aktiver Stream": @"Active stream",
-                  @"▶  Weiterspielen": @"▶  Resume",
-                  @"Zurück zum Stream-Menü (Stream trennen)": @"Return to stream menu (disconnect)",
-                  @"Overlay-Hintergrund": @"Overlay background",
-                  @"Statusanzeige abblenden": @"Dim status indicator",
-                  @"Bildschirmtasten anzeigen": @"Show on-screen controls",
-                  @"Netzwerkinfo im Stream anzeigen": @"Show network statistics in stream",
-                  @"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück": @"GL + GR: menu · L/R: tabs · D-pad: select · A: confirm · B: back",
-                  @"Neu verbinden": @"Reconnect",
-                  @"Kalibrieren": @"Calibrate",
-                  @"Spiel-Vibration (experimentell)": @"Game rumble (experimental)",
-                  @"Vibrationsmodus (experimentell)": @"Rumble mode (experimental)",
-                  @"Vibration testen": @"Test vibration",
-                  @"Standardwerte": @"Defaults",
-                  @"DIAGNOSE": @"DIAGNOSTICS",
-                  @"Diagnose kopieren": @"Copy diagnostics",
-                  @"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream.": @"The stream continues. SW2 game input is blocked while the overlay is open. Resolution and bitrate apply to the next stream.",
-                  @"Rumble: Kanal nicht verfügbar": @"Rumble: channel unavailable",
-                  @"Befehlskanal fehlt": @"Command channel missing",
-                  @"Initialisierung %lu/6": @"Initializing %lu/6",
-                  @"Bluetooth startet": @"Starting Bluetooth",
-                  @"Bluetooth-Datenschutztext fehlt": @"Bluetooth privacy description missing",
-                  @"Timeout – erneut suchen": @"Timeout – scanning again",
-                  @"Suche – SYNC halten": @"Scanning – hold SYNC",
-                  @"Verbinde bekannten Controller": @"Connecting to known controller",
-                  @"Gefunden (%@)": @"Found (%@)",
-                  @"BLE verbunden – Dienste": @"BLE connected – discovering services",
-                  @"BLE getrennt": @"BLE disconnected",
-                  @"Keine Dienste": @"No services",
-                  @"Kein nativer SW2-Kanal": @"No native SW2 channel",
-                  @"SW2 erkannt – warte auf Daten": @"SW2 detected – waiting for data",
-                  @"Initialisierung": @"Initializing",
-                  @"Paketlänge %lu": @"Packet length %lu",
-                  @"Controller verbunden": @"Controller connected",
-                  @"Eingaben empfangen": @"Receiving input",
-                  @"Host-Anmeldung: %d": @"Host registration: %d",
-                  @"Verbunden – bereit": @"Connected – ready",
-                  @"SYNC halten": @"Hold SYNC",
-                  @"SW2 V12 · %@  |  A: Öffnen · B: Hosts": @"SW2 V12 · %@  |  A: Open · B: Hosts",
-                  @"iPad nativ · %@ × %@ / 60 · 35 Mbit/s": @"Native iPad · %@ × %@ / 60 · 35 Mbit/s",
-                  @"Sparsam · 720p / 30 · 4 Mbit/s": @"Data saver · 720p / 30 · 4 Mbit/s",
-                  @"Ausgewogen · 1080p / 60 · 12 Mbit/s": @"Balanced · 1080p / 60 · 12 Mbit/s",
-                  @"Heimnetz · 1440p / 60 · 30 Mbit/s": @"Home network · 1440p / 60 · 30 Mbit/s",
-                  @"Qualität": @"Quality",
-                  @"Profil für nächsten Stream": @"Profile for next stream",
-                  @"Moonlight SW2 · Suche nach PCs": @"Moonlight SW2 · Searching for PCs",
-                  @"Sprache": @"Language",
-                  @"Sprache: Deutsch / English": @"Language: English / Deutsch",
-                  };
-                  NSMutableDictionary *reverse=[NSMutableDictionary dictionary];
-                  for(NSString *key in en) reverse[en[key]]=key;
-                  de=[reverse copy];
+                  NSArray<NSArray<NSString *> *> *rows=@[
+                  @[@"Moonlight Overlay öffnen", @"Open Moonlight overlay", @"Abrir menú de Moonlight"],
+                  @[@"● Controller verbunden", @"● Controller connected", @"● Mando conectado"],
+                  @[@"Controller nicht verbunden", @"Controller disconnected", @"Mando desconectado"],
+                  @[@"%@  ·  %lu Pakete", @"%@  ·  %lu packets", @"%@  ·  %lu paquetes"],
+                  @[@"Nicht verbunden", @"Not connected", @"Sin conexión"],
+                  @[@"LINKS  %u / %u     RECHTS  %u / %u\nTasten: %02X %02X %02X", @"LEFT  %u / %u     RIGHT  %u / %u\nButtons: %02X %02X %02X", @"IZQ.  %u / %u     DER.  %u / %u\nBotones: %02X %02X %02X"],
+                  @[@"Noch keine aktuellen Eingaben. SYNC am Controller halten.", @"No recent input. Hold SYNC on your controller.", @"No hay entradas recientes. Mantén pulsado SYNC en el mando."],
+                  @[@"Noch keine Stream-Statistik verfügbar.", @"No stream statistics yet.", @"Aún no hay estadísticas de transmisión."],
+                  @[@"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@", @"Rumble: %lu events · %lu native TX · %lu presets\n%@", @"Vibración: %lu eventos · %lu envíos nativos · %lu preajustes\n%@"],
+                  @[@"Nativer BLE-Kanal verfügbar", @"Native BLE channel available", @"Canal BLE nativo disponible"],
+                  @[@"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback", @"Native BLE channel unavailable; preset fallback", @"Canal BLE nativo no disponible; se usan preajustes"],
+                  @[@"Noch keine Diagnose.", @"No diagnostics yet.", @"Aún no hay diagnósticos."],
+                  @[@"Kalibrierung: keine aktuellen Eingaben", @"Calibration: no recent input", @"Calibración: no hay entradas recientes"],
+                  @[@"Kalibrierung: Sticks zuerst loslassen", @"Calibration: release both sticks first", @"Calibración: suelta ambos sticks primero"],
+                  @[@"Stick-Mittelpunkte neu kalibriert", @"Stick centers recalibrated", @"Centros de los sticks recalibrados"],
+                  @[@"HD · Kompatibilitätsmodus", @"HD · Compatibility mode", @"HD · Modo de compatibilidad"],
+                  @[@"Vibrationsstärke · %ld %%", @"Vibration strength · %ld %%", @"Intensidad de vibración · %ld %%"],
+                  @[@"Vibration: erst Controller verbinden", @"Rumble: connect controller first", @"Vibración: conecta el mando primero"],
+                  @[@"Vibration: Stärke ist 0", @"Rumble: strength is 0", @"Vibración: la intensidad es 0"],
+                  @[@"HD-Test: links, dann rechts", @"HD test: left, then right", @"Prueba HD: izquierda, luego derecha"],
+                  @[@"%@\nPakete: %lu\n%@", @"%@\nPackets: %lu\n%@", @"%@\nPaquetes: %lu\n%@"],
+                  @[@"Diagnose in Zwischenablage kopiert", @"Diagnostics copied to clipboard", @"Diagnósticos copiados al portapapeles"],
+                  @[@"Stick-Totzone · %ld", @"Stick deadzone · %ld", @"Zona muerta del stick · %ld"],
+                  @[@"Empfindlichkeit · %.0f %%", @"Sensitivity · %.0f %%", @"Sensibilidad · %.0f %%"],
+                  @[@"Standardwerte wiederhergestellt", @"Defaults restored", @"Valores predeterminados restaurados"],
+                  @[@"Codec: HEVC bevorzugt", @"Codec: Prefer HEVC", @"Códec: preferir HEVC"],
+                  @[@"Codec: Moonlight-Standard", @"Codec: Moonlight default", @"Códec: predeterminado de Moonlight"],
+                  @[@"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.", @"If network issues persist, the bitrate can be reduced for the next stream.", @"Si persisten los problemas de red, se puede reducir la tasa de bits de la próxima transmisión."],
+                  @[@"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@", @"Active stream: %d × %d · %d FPS · %.1f Mbit/s\n%@", @"Transmisión activa: %d × %d · %d FPS · %.1f Mbit/s\n%@"],
+                  @[@"Auswahl gespeichert – gilt beim nächsten Stream.", @"Selection saved – applies to the next stream.", @"Selección guardada; se aplica a la próxima transmisión."],
+                  @[@"Moonlight-Standardwerte beim nächsten Stream.", @"Moonlight defaults for the next stream.", @"Valores de Moonlight en la próxima transmisión."],
+                  @[@"Moonlight meldet eine schwache Verbindung. Qualität kann reduziert werden.", @"Moonlight reports a weak connection. Quality can be reduced.", @"Moonlight detecta una conexión débil. Se puede reducir la calidad."],
+                  @[@"Verbindung stabil. Keine Anpassung erforderlich.", @"Connection stable. No adjustment needed.", @"Conexión estable. No es necesario ajustar."],
+                  @[@"Netz schwach: %d Mbit/s für nächsten Stream gespeichert. Jetzt neu verbinden, wenn es passt.", @"Weak network: %d Mbit/s saved for the next stream. Reconnect when ready.", @"Red débil: %d Mbit/s guardados para la próxima transmisión. Reconecta cuando quieras."],
+                  @[@"STREAM-QUALITÄT", @"STREAM QUALITY", @"CALIDAD DE TRANSMISIÓN"],
+                  @[@"Eigene Qualität verwenden", @"Use custom quality", @"Usar calidad personalizada"],
+                  @[@"Sparsam", @"Data saver", @"Ahorro de datos"],
+                  @[@"Ausgewogen", @"Balanced", @"Equilibrado"],
+                  @[@"Heimnetz", @"Home network", @"Red doméstica"],
+                  @[@"iPad nativ · 35 Mbit/s", @"Native iPad · 35 Mbit/s", @"Resolución nativa del iPad · 35 Mbit/s"],
+                  @[@"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen.", @"4:3 resolutions require a compatible PC or virtual display. Select the same resolution in the game if needed.", @"Las resoluciones 4:3 requieren una pantalla de PC o virtual compatible. Selecciona la misma resolución en el juego si es necesario."],
+                  @[@"Auflösung", @"Resolution", @"Resolución"],
+                  @[@"iPad nativ · ", @"Native iPad · ", @"Resolución nativa del iPad · "],
+                  @[@"Bildrate", @"Frame rate", @"Fotogramas por segundo"],
+                  @[@"Moonlight-Standard", @"Moonlight default", @"Predeterminado de Moonlight"],
+                  @[@"HEVC bevorzugen (H.264-Fallback)", @"Prefer HEVC (H.264 fallback)", @"Preferir HEVC (H.264 como alternativa)"],
+                  @[@"Video-Codec für nächsten Stream", @"Video codec for next stream", @"Códec de vídeo para la próxima transmisión"],
+                  @[@"PC-Auflösung anpassen", @"Adjust PC resolution", @"Ajustar resolución del PC"],
+                  @[@"Netz-Automatik (nächster Stream)", @"Network auto-adjust (next stream)", @"Ajuste automático de red (próxima transmisión)"],
+                  @[@"Ton auch am PC abspielen", @"Play audio on PC too", @"Reproducir audio también en el PC"],
+                  @[@"Übernehmen & neu verbinden", @"Apply & reconnect", @"Aplicar y reconectar"],
+                  @[@"Gyro: gemeinsamer BLE-Kanal abonniert", @"Gyro: subscribed to shared BLE channel", @"Giroscopio: suscrito al canal BLE compartido"],
+                  @[@"Gyro: teste 0x05 ohne nativen Kanal", @"Gyro: testing 0x05 without native channel", @"Giroscopio: probando 0x05 sin canal nativo"],
+                  @[@"Gyro: kein 0x05-Paket; nativer Kanal wiederhergestellt. Bei Bedarf neu verbinden.", @"Gyro: no 0x05 packet; native channel restored. Reconnect if needed.", @"Giroscopio: sin paquete 0x05; canal nativo restaurado. Reconecta si es necesario."],
+                  @[@"Gyro: gemeinsamer Kanal fehlt", @"Gyro: shared channel missing", @"Giroscopio: falta el canal compartido"],
+                  @[@"Gyro: BLE-Sensor erneut starten", @"Gyro: restarting BLE sensor", @"Giroscopio: reiniciando sensor BLE"],
+                  @[@"Gyro: erst Sensordaten empfangen", @"Gyro: receive sensor data first", @"Giroscopio: esperando datos del sensor"],
+                  @[@"Gyro: Ruhekalibrierung OK", @"Gyro: stationary calibration OK", @"Giroscopio: calibración en reposo correcta"],
+                  @[@"Gyro: GL · Nullpunkt neu setzen", @"Gyro: GL · reset zero point", @"Giroscopio: GL · restablecer punto cero"],
+                  @[@"Aus", @"Off", @"Desactivado"],
+                  @[@"Warte auf 0x05-Sensordaten", @"Waiting for 0x05 sensor data", @"Esperando datos del sensor 0x05"],
+                  @[@"Still halten – Kalibrierung…", @"Hold still – calibrating…", @"No muevas el mando; calibrando…"],
+                  @[@"Bereit", @"Ready", @"Preparado"],
+                  @[@"Sensordaten vorhanden · bitte kalibrieren", @"Sensor data available · please calibrate", @"Datos del sensor disponibles · calibra el mando"],
+                  @[@"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s", @"%@ · %lu IMU samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s", @"%@ · %lu muestras IMU · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s"],
+                  @[@"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s", @"X %.2f× · Y %.2f× · Smoothing %.0f %% · Deadzone %.1f°/s", @"X %.2f× · Y %.2f× · Suavizado %.0f %% · Zona muerta %.1f°/s"],
+                  @[@"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete", @"Stick preview (no PC input): %+.0f %% / %+.0f %%\nLast stick send: %d / %d · Result %d\nPeak X/Y: %d / %d · %lu active stick packets", @"Vista previa del stick (sin entrada al PC): %+.0f %% / %+.0f %%\nÚltimo envío: %d / %d · Resultado %d\nPicos X/Y: %d / %d · %lu paquetes activos del stick"],
+                  @[@"Vertikal: %@", @"Vertical: %@", @"Vertical: %@"],
+                  @[@"Halten", @"Hold", @"Mantener"],
+                  @[@"Umschalten", @"Toggle", @"Alternar"],
+                  @[@"Immer an", @"Always on", @"Siempre activo"],
+                  @[@"Maus", @"Mouse", @"Ratón"],
+                  @[@"Rechter Stick", @"Right stick", @"Stick derecho"],
+                  @[@"GYRO-AIMING · EXPERIMENTELL", @"GYRO AIMING · EXPERIMENTAL", @"APUNTADO CON GIROSCOPIO · EXPERIMENTAL"],
+                  @[@"Gyroskop aktivieren", @"Enable gyro", @"Activar giroscopio"],
+                  @[@"Gyro kalibrieren (still halten)", @"Calibrate gyro (hold still)", @"Calibrar giroscopio (sin moverlo)"],
+                  @[@"AKTIVIERUNG", @"ACTIVATION", @"ACTIVACIÓN"],
+                  @[@"GR · Halten / Umschalten  |  GL · Nullpunkt setzen", @"GR · Hold / Toggle  |  GL · Reset zero point", @"GR · Mantener / Alternar  |  GL · Restablecer punto cero"],
+                  @[@"GL halten, Controller gerade und ruhig halten, GL loslassen. Kurze Ruhekalibrierung; GL + GR öffnet weiterhin das Overlay.", @"Hold GL, straighten the controller and hold still, then release GL. Brief calibration; GL + GR still opens the overlay.", @"Mantén GL, endereza el mando y no lo muevas; luego suelta GL. Se realiza una breve calibración. GL + GR sigue abriendo el menú."],
+                  @[@"AUSGABEMODUS", @"OUTPUT MODE", @"MODO DE SALIDA"],
+                  @[@"LIVE-DIAGNOSE", @"LIVE DIAGNOSTICS", @"DIAGNÓSTICO EN DIRECTO"],
+                  @[@"Empfindlichkeit horizontal", @"Horizontal sensitivity", @"Sensibilidad horizontal"],
+                  @[@"Empfindlichkeit vertikal", @"Vertical sensitivity", @"Sensibilidad vertical"],
+                  @[@"Glättung", @"Smoothing", @"Suavizado"],
+                  @[@"Totzone", @"Deadzone", @"Zona muerta"],
+                  @[@"Horizontal umkehren", @"Invert horizontal", @"Invertir horizontal"],
+                  @[@"Vertikal umkehren", @"Invert vertical", @"Invertir vertical"],
+                  @[@"LIVE-STATISTIK", @"LIVE STATISTICS", @"ESTADÍSTICAS EN DIRECTO"],
+                  @[@"TASTENBELEGUNG", @"BUTTON MAPPING", @"ASIGNACIÓN DE BOTONES"],
+                  @[@"Nintendo-Taste auswählen, dann PC-/Xbox-Taste zuweisen. ZL/ZR bleiben analog zu den Triggern (digital betätigt).", @"Select a Nintendo button, then assign a PC/Xbox button. ZL/ZR remain mapped to the triggers (digital input).", @"Selecciona un botón de Nintendo y asígnale un botón de PC/Xbox. ZL/ZR siguen asignados a los gatillos (entrada digital)."],
+                  @[@"Deaktivieren", @"Disable", @"Desactivar"],
+                  @[@"Nintendo-Taste", @"Nintendo button", @"Botón de Nintendo"],
+                  @[@"PC-Funktion", @"PC function", @"Función del PC"],
+                  @[@"Tastenbelegung zurücksetzen", @"Reset button mapping", @"Restablecer asignación de botones"],
+                  @[@"Fertig", @"Done", @"Listo"],
+                  @[@"Stream-Menü", @"Stream menu", @"Menú de transmisión"],
+                  @[@"Übersicht", @"Overview", @"General"],
+                  @[@"Diagnose", @"Diagnostics", @"Diagnóstico"],
+                  @[@"Aktiver Stream", @"Active stream", @"Transmisión activa"],
+                  @[@"▶  Weiterspielen", @"▶  Resume", @"▶  Reanudar"],
+                  @[@"Zurück zum Stream-Menü (Stream trennen)", @"Return to stream menu (disconnect)", @"Volver al menú (desconectar)"],
+                  @[@"Overlay-Hintergrund", @"Overlay background", @"Fondo del menú"],
+                  @[@"Statusanzeige abblenden", @"Dim status indicator", @"Atenuar indicador de estado"],
+                  @[@"Bildschirmtasten anzeigen", @"Show on-screen controls", @"Mostrar controles en pantalla"],
+                  @[@"Netzwerkinfo im Stream anzeigen", @"Show network statistics in stream", @"Mostrar estadísticas de red durante la transmisión"],
+                  @[@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück", @"GL + GR: menu · L/R: tabs · D-pad: select · A: confirm · B: back", @"GL + GR: menú · L/R: pestañas · Cruceta: seleccionar · A: confirmar · B: volver"],
+                  @[@"Neu verbinden", @"Reconnect", @"Reconectar"],
+                  @[@"Kalibrieren", @"Calibrate", @"Calibrar"],
+                  @[@"Spiel-Vibration (experimentell)", @"Game rumble (experimental)", @"Vibración del juego (experimental)"],
+                  @[@"Vibrationsmodus (experimentell)", @"Rumble mode (experimental)", @"Modo de vibración (experimental)"],
+                  @[@"Vibration testen", @"Test vibration", @"Probar vibración"],
+                  @[@"Standardwerte", @"Defaults", @"Valores predeterminados"],
+                  @[@"DIAGNOSE", @"DIAGNOSTICS", @"DIAGNÓSTICO"],
+                  @[@"Diagnose kopieren", @"Copy diagnostics", @"Copiar diagnóstico"],
+                  @[@"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream.", @"The stream continues. SW2 game input is blocked while the overlay is open. Resolution and bitrate apply to the next stream.", @"La transmisión continúa. Las entradas de juego de SW2 se bloquean mientras el menú está abierto. La resolución y la tasa de bits se aplican a la próxima transmisión."],
+                  @[@"Rumble: Kanal nicht verfügbar", @"Rumble: channel unavailable", @"Vibración: canal no disponible"],
+                  @[@"Befehlskanal fehlt", @"Command channel missing", @"Falta el canal de comandos"],
+                  @[@"Initialisierung %lu/6", @"Initializing %lu/6", @"Inicializando %lu/6"],
+                  @[@"Bluetooth startet", @"Starting Bluetooth", @"Iniciando Bluetooth"],
+                  @[@"Bluetooth-Datenschutztext fehlt", @"Bluetooth privacy description missing", @"Falta la descripción de privacidad de Bluetooth"],
+                  @[@"Timeout – erneut suchen", @"Timeout – scanning again", @"Tiempo de espera agotado; buscando de nuevo"],
+                  @[@"Suche – SYNC halten", @"Scanning – hold SYNC", @"Buscando · mantén SYNC"],
+                  @[@"Verbinde bekannten Controller", @"Connecting to known controller", @"Conectando al mando conocido"],
+                  @[@"Gefunden (%@)", @"Found (%@)", @"Encontrado (%@)"],
+                  @[@"BLE verbunden – Dienste", @"BLE connected – discovering services", @"BLE conectado · buscando servicios"],
+                  @[@"BLE getrennt", @"BLE disconnected", @"BLE desconectado"],
+                  @[@"Keine Dienste", @"No services", @"No hay servicios"],
+                  @[@"Kein nativer SW2-Kanal", @"No native SW2 channel", @"No hay canal SW2 nativo"],
+                  @[@"SW2 erkannt – warte auf Daten", @"SW2 detected – waiting for data", @"SW2 detectado · esperando datos"],
+                  @[@"Initialisierung", @"Initializing", @"Inicializando"],
+                  @[@"Paketlänge %lu", @"Packet length %lu", @"Longitud del paquete %lu"],
+                  @[@"Controller verbunden", @"Controller connected", @"Mando conectado"],
+                  @[@"Eingaben empfangen", @"Receiving input", @"Recibiendo entradas"],
+                  @[@"Host-Anmeldung: %d", @"Host registration: %d", @"Registro en el host: %d"],
+                  @[@"Verbunden – bereit", @"Connected – ready", @"Conectado · listo"],
+                  @[@"SYNC halten", @"Hold SYNC", @"Mantén SYNC"],
+                  @[@"SW2 V13 · %@  |  A: Öffnen · B: Hosts", @"SW2 V13 · %@  |  A: Open · B: Hosts", @"SW2 V13 · %@  |  A: Abrir · B: Equipos"],
+                  @[@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s", @"Native iPad · %@ × %@ / 60 · 35 Mbit/s", @"Resolución nativa del iPad · %@ × %@ / 60 · 35 Mbit/s"],
+                  @[@"Sparsam · 720p / 30 · 4 Mbit/s", @"Data saver · 720p / 30 · 4 Mbit/s", @"Ahorro de datos · 720p / 30 · 4 Mbit/s"],
+                  @[@"Ausgewogen · 1080p / 60 · 12 Mbit/s", @"Balanced · 1080p / 60 · 12 Mbit/s", @"Equilibrado · 1080p / 60 · 12 Mbit/s"],
+                  @[@"Heimnetz · 1440p / 60 · 30 Mbit/s", @"Home network · 1440p / 60 · 30 Mbit/s", @"Red doméstica · 1440p / 60 · 30 Mbit/s"],
+                  @[@"Qualität", @"Quality", @"Calidad"],
+                  @[@"Profil für nächsten Stream", @"Profile for next stream", @"Perfil para la próxima transmisión"],
+                  @[@"Moonlight SW2 · Suche nach PCs", @"Moonlight SW2 · Searching for PCs", @"Moonlight SW2 · Buscando equipos"],
+                  @[@"Sprache", @"Language", @"Idioma"],
+                  @[@"Controller", @"Controller", @"Mando"],
+                  @[@"Gyro", @"Gyro", @"Giroscopio"],
+                  @[@"Stream", @"Stream", @"Transmisión"],
+                  @[@"Codec", @"Codec", @"Códec"],
+                  @[@"Horizontal: %@", @"Horizontal: %@", @"Horizontal: %@"],
+                  @[@"Bitrate · %@ Mbit/s", @"Bitrate · %@ Mbit/s", @"Tasa de bits · %@ Mbit/s"],
+                  @[@"HD · 3 Samples", @"HD · 3 Samples", @"HD · 3 muestras"],
+                  @[@"Presets (v5)", @"Presets (v5)", @"Preajustes (v5)"],
+                  @[@"STICKS", @"STICKS", @"STICKS"],
+                  @[@"SWITCH 2 PRO CONTROLLER", @"SWITCH 2 PRO CONTROLLER", @"MANDO PRO DE SWITCH 2"],
+                  @[@"SW2: ", @"SW2: ", @"SW2: "],
+                  @[@"PC: ", @"PC: ", @"PC: "],
+                  ];
+                  NSMutableDictionary *keys=[NSMutableDictionary dictionary], *other=[NSMutableDictionary dictionary];
+                  for(NSArray *row in rows) {
+                      keys[row[0]]=row;
+                      for(NSUInteger i=1;i<row.count;i++) if(!other[row[i]]) other[row[i]]=row;
+                  }
+                  canonical=[keys copy]; aliases=[other copy];
               });
-              return (CLGerman()?de[value]:en[value]) ?: value;
+              NSArray *row=canonical[value] ?: aliases[value];
+              NSString *lang=CLLanguage();
+              return row?row[[lang isEqualToString:@"de"]?0:([lang isEqualToString:@"es"]?2:1)]:value;
           }
 
           static NSString *const CLQualityKey=@"CLSW2Quality";
@@ -678,7 +699,7 @@ jobs:
               }
           }
           -(void)updateRumbleUI {
-              NSArray *modes=@[@"HD · 3 Samples",CLText(@"HD · Kompatibilitätsmodus"),@"Presets (v5)"];
+              NSArray *modes=@[CLText(@"HD · 3 Samples"),CLText(@"HD · Kompatibilitätsmodus"),CLText(@"Presets (v5)")];
               [self.rumbleModeButton setTitle:modes[self.rumbleMode] forState:UIControlStateNormal];
               self.rumbleStrengthLabel.text=[NSString stringWithFormat:CLText(@"Vibrationsstärke · %ld %%"),(long)self.rumblePercent];
           }
@@ -737,7 +758,7 @@ jobs:
               self.adaptiveLabel.text=CLText(self.networkMessage) ?: CLText(@"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.");
               [self.fpsButton setTitle:[NSString stringWithFormat:@"%@ FPS",q[@"fps"]] forState:UIControlStateNormal];
               self.bitrateSlider.value=[q[@"mbps"] floatValue];
-              self.bitrateLabel.text=[NSString stringWithFormat:@"Bitrate · %@ Mbit/s",q[@"mbps"]];
+              self.bitrateLabel.text=[NSString stringWithFormat:CLText(@"Bitrate · %@ Mbit/s"),q[@"mbps"]];
               self.qualityLabel.text=[NSString stringWithFormat:CLText(@"Aktiver Stream: %d × %d · %d FPS · %.1f Mbit/s\n%@"),self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.0,[q[@"enabled"] boolValue]?CLText(@"Auswahl gespeichert – gilt beim nächsten Stream."):CLText(@"Moonlight-Standardwerte beim nächsten Stream.")];
           }
           -(void)changeOptimize:(UISwitch *)sender {
@@ -844,7 +865,7 @@ jobs:
               self.bitrateLabel=[self overlayLabel:@"" size:15 strong:YES]; [stack addArrangedSubview:self.bitrateLabel];
               self.bitrateSlider=[UISlider new]; self.bitrateSlider.minimumValue=2; self.bitrateSlider.maximumValue=60;
               [self.bitrateSlider addTarget:self action:@selector(changeBitrate:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:self.bitrateSlider];
-              self.codecButton=[self overlayButton:@"Codec" action:NULL];
+              self.codecButton=[self overlayButton:CLText(@"Codec") action:NULL];
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *options=[NSMutableArray array];
                   for(NSArray *pair in @[@[@"auto",CLText(@"Moonlight-Standard")],@[@"hevc",CLText(@"HEVC bevorzugen (H.264-Fallback)")],@[@"h264",@"H.264"]]) {
@@ -1005,7 +1026,7 @@ jobs:
                   py=SW2GyroStick(-axes[self.gyroAxisY]*self.gyroGainY*(self.gyroInvertY?-1:1),self.gyroDead*self.gyroGainY);
               }
               self.gyroOutputStatus.text=[NSString stringWithFormat:CLText(@"Stick-Vorschau (ohne PC-Eingabe): %+.0f %% / %+.0f %%\nLetzte Stick-Sendung: %d / %d · Rückgabe %d\nSpitzen X/Y: %d / %d · %lu aktive Stick-Pakete"),px*100.0/32767,py*100.0/32767,self.gyroSentX,self.gyroSentY,self.gyroSendResult,self.gyroPeakX,self.gyroPeakY,(unsigned long)self.gyroSentCount];
-              [self.gyroAxisXButton setTitle:[NSString stringWithFormat:@"Horizontal: %@",@[@"X",@"Y",@"Z"][self.gyroAxisX]] forState:UIControlStateNormal];
+              [self.gyroAxisXButton setTitle:[NSString stringWithFormat:CLText(@"Horizontal: %@"),@[@"X",@"Y",@"Z"][self.gyroAxisX]] forState:UIControlStateNormal];
               [self.gyroAxisYButton setTitle:[NSString stringWithFormat:CLText(@"Vertikal: %@"),@[@"X",@"Y",@"Z"][self.gyroAxisY]] forState:UIControlStateNormal];
           }
           -(void)saveGyro {
@@ -1096,8 +1117,8 @@ jobs:
               NSArray *flags=CLMapFlags(); NSNumber *source=flags[self.mapSource];
               NSNumber *target=self.mapping[source.stringValue] ?: source;
               NSUInteger dest=[flags indexOfObject:target]; NSString *name=dest==NSNotFound?CLText(@"Aus"):CLXboxNames()[dest];
-              [self.mapSourceButton setTitle:[@"SW2: " stringByAppendingString:CLPhysicalNames()[self.mapSource]] forState:UIControlStateNormal];
-              [self.mapTargetButton setTitle:[@"PC: " stringByAppendingString:name] forState:UIControlStateNormal];
+              [self.mapSourceButton setTitle:[CLText(@"SW2: ") stringByAppendingString:CLPhysicalNames()[self.mapSource]] forState:UIControlStateNormal];
+              [self.mapTargetButton setTitle:[CLText(@"PC: ") stringByAppendingString:name] forState:UIControlStateNormal];
           }
           -(void)resetMapping {
               [self.mapping removeAllObjects]; [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CLSW2Mapping"]; [self refreshMapping];
@@ -1212,8 +1233,9 @@ jobs:
                   }
               }
           }
-          -(void)changeLanguage {
-              CLSetGerman(!CLGerman());
+          -(void)changeLanguage:(UIButton *)sender {
+              NSInteger index=sender.tag-700; if(index<0 || index>2) return;
+              CLSetLanguage(@[@"en",@"de",@"es"][index]);
               self.badge.accessibilityLabel=CLText(@"Moonlight Overlay öffnen");
               if(self.status) [self.badge setTitle:[@"◐ SW2 · " stringByAppendingString:CLText(self.status)] forState:UIControlStateNormal];
               [self closeOverlay]; [self openDiagnostics];
@@ -1240,13 +1262,13 @@ jobs:
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V12" size:21 strong:YES];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V13" size:21 strong:YES];
               UIButton *close=[self overlayButton:CLText(@"Fertig") action:@selector(closeOverlay)];
               UIButton *back=[self overlayButton:CLText(@"Stream-Menü") action:@selector(leaveLibrary)];
               UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,back,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
               [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
               header.translatesAutoresizingMaskIntoConstraints=NO; [panel addSubview:header];
-              self.tabs=[[UISegmentedControl alloc] initWithItems:@[CLText(@"Übersicht"),@"Controller",@"Gyro",@"Stream",CLText(@"Diagnose")]];
+              self.tabs=[[UISegmentedControl alloc] initWithItems:@[CLText(@"Übersicht"),CLText(@"Controller"),CLText(@"Gyro"),CLText(@"Stream"),CLText(@"Diagnose")]];
               self.tabs.selectedSegmentIndex=0;
               self.tabs.selectedSegmentTintColor=[UIColor colorWithRed:.19 green:.42 blue:.76 alpha:1];
               [self.tabs setTitleTextAttributes:@{NSForegroundColorAttributeName:UIColor.whiteColor,NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
@@ -1272,7 +1294,16 @@ jobs:
               UIButton *resume=[self overlayButton:CLText(@"▶  Weiterspielen") action:@selector(closeOverlay)]; resume.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
               [overview addArrangedSubview:resume];
               [overview addArrangedSubview:[self overlayButton:CLText(@"Zurück zum Stream-Menü (Stream trennen)") action:@selector(leaveLibrary)]];
-              [overview addArrangedSubview:[self overlayButton:CLText(@"Sprache: Deutsch / English") action:@selector(changeLanguage)]];
+              [overview addArrangedSubview:[self overlayLabel:CLText(@"Sprache") size:13 strong:YES]];
+              NSMutableArray *languageButtons=[NSMutableArray array];
+              NSArray *languageNames=@[@"English",@"Deutsch",@"Español"], *languageCodes=@[@"en",@"de",@"es"];
+              for(NSInteger i=0;i<3;i++) {
+                  BOOL selected=[CLLanguage() isEqualToString:languageCodes[i]];
+                  UIButton *button=[self overlayButton:selected?[NSString stringWithFormat:@"✓ %@",languageNames[i]]:languageNames[i] action:@selector(changeLanguage:)];
+                  button.tag=700+i; if(selected) button.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
+                  [languageButtons addObject:button];
+              }
+              [overview addArrangedSubview:[self buttonRow:languageButtons]];
               [overview addArrangedSubview:[self overlayLabel:CLText(@"Overlay-Hintergrund") size:13 strong:YES]];
               UISlider *shadeSlider=[UISlider new]; shadeSlider.minimumValue=.15; shadeSlider.maximumValue=.85; shadeSlider.value=alpha; [shadeSlider addTarget:self action:@selector(changeShade:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:shadeSlider];
               UISwitch *quiet=[UISwitch new]; quiet.on=[defaults boolForKey:@"CLSW2HideBadge"]; [quiet addTarget:self action:@selector(changeBadge:) forControlEvents:UIControlEventValueChanged];
@@ -1282,7 +1313,7 @@ jobs:
               UISwitch *net=[UISwitch new]; net.on=CLNetworkHUD(); [net addTarget:self action:@selector(changeNetworkHUD:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:CLText(@"Netzwerkinfo im Stream anzeigen") control:net]];
               [overview addArrangedSubview:[self overlayLabel:CLText(@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück") size:12 strong:NO]];
               stack=controller;
-              [stack addArrangedSubview:[self overlayLabel:@"SWITCH 2 PRO CONTROLLER" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"SWITCH 2 PRO CONTROLLER") size:12 strong:YES]];
               self.overlayStatus=[self overlayLabel:@"" size:19 strong:YES]; [stack addArrangedSubview:self.overlayStatus];
               self.overlayInputs=[self overlayLabel:@"" size:14 strong:NO]; self.overlayInputs.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
               [stack addArrangedSubview:self.overlayInputs];
@@ -1295,7 +1326,7 @@ jobs:
               if(@available(iOS 14.0,*)) {
                   __weak CLSwitch2Stream *weakRumble=self;
                   NSMutableArray *options=[NSMutableArray array];
-                  NSArray *names=@[@"HD · 3 Samples",CLText(@"HD · Kompatibilitätsmodus"),@"Presets (v5)"];
+                  NSArray *names=@[CLText(@"HD · 3 Samples"),CLText(@"HD · Kompatibilitätsmodus"),CLText(@"Presets (v5)")];
                   for(NSInteger i=0;i<3;i++) {
                       [options addObject:[UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *a){
                           CLSwitch2Stream *ss=weakRumble; if(!ss) return;
@@ -1313,7 +1344,7 @@ jobs:
               [self updateRumbleUI];
               [stack addArrangedSubview:[self overlayButton:CLText(@"Vibration testen") action:@selector(overlayRumble)]];
               [self buildQuality:quality];
-              [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
+              [stack addArrangedSubview:[self overlayLabel:CLText(@"STICKS") size:12 strong:YES]];
               self.deadLabel=[self overlayLabel:[NSString stringWithFormat:CLText(@"Stick-Totzone · %ld"),(long)self.deadZone] size:15 strong:YES]; [stack addArrangedSubview:self.deadLabel];
               UISlider *dead=[UISlider new]; dead.minimumValue=0; dead.maximumValue=450; dead.value=self.deadZone; [dead addTarget:self action:@selector(changeDead:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:dead];
               self.gainLabel=[self overlayLabel:[NSString stringWithFormat:CLText(@"Empfindlichkeit · %.0f %%"),100*self.gain] size:15 strong:YES]; [stack addArrangedSubview:self.gainLabel];
@@ -1697,8 +1728,8 @@ jobs:
           layout,n=re.subn(r"(-\s*\(void\)\s*setLevel:\s*\(OnScreenControlsLevel\)\s*level\s*\{)",r'\1\n    if ([NSUserDefaults.standardUserDefaults objectForKey:@"CLSW2TouchButtons"] && ![NSUserDefaults.standardUserDefaults boolForKey:@"CLSW2TouchButtons"]) level=OnScreenControlsLevelOff;',layout,count=1)
           if n!=1: raise SystemExit("Missing on-screen control level setter")
           osc.write_text(layout)
-          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nextern NSDictionary *CLQuality(void);\nextern NSString *CLText(NSString *);\nextern BOOL CLGerman(void);\nextern void CLSetGerman(BOOL);\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=nil;\nstatic BOOL CLSW2ControllerFocus=NO;\n'
-          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLText(CLSW2MenuStatus) ?: CLText(@"SYNC halten");\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:CLText(@"SW2 V12 · %@  |  A: Öffnen · B: Hosts"),status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    CGRect b=UIScreen.mainScreen.nativeBounds; NSNumber *w=@((int)MAX(b.size.width,b.size.height)), *h=@((int)MIN(b.size.width,b.size.height));\n    NSArray *profiles=@[\n       @[[NSString stringWithFormat:CLText(@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s"),w,h],w,h,@60,@35],\n       @[CLText(@"Sparsam · 720p / 30 · 4 Mbit/s"),@1280,@720,@30,@4],\n       @[CLText(@"Ausgewogen · 1080p / 60 · 12 Mbit/s"),@1920,@1080,@60,@12],\n       @[CLText(@"Heimnetz · 1440p / 60 · 30 Mbit/s"),@2560,@1440,@60,@30],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=CLQuality();\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:CLText(@"Moonlight-Standard") image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    NSString *current=[saved[@"enabled"] boolValue]?[NSString stringWithFormat:@"%@ × %@",saved[@"width"],saved[@"height"]]:CLText(@"Qualität");\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:current style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:CLText(@"Profil für nächsten Stream") children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201 && item.tag!=78202) [items addObject:item];\n    [items addObject:quality];\n    UIAction *english=[UIAction actionWithTitle:@"English" image:nil identifier:nil handler:^(UIAction *action){\n        CLSetGerman(NO); [weakSelf clSW2InstallQuality]; [weakSelf clSW2MenuPrompt];\n        weakSelf.title=CLText(weakSelf.title);\n    }];\n    UIAction *german=[UIAction actionWithTitle:@"Deutsch" image:nil identifier:nil handler:^(UIAction *action){\n        CLSetGerman(YES); [weakSelf clSW2InstallQuality]; [weakSelf clSW2MenuPrompt];\n        weakSelf.title=CLText(weakSelf.title);\n    }];\n    english.state=CLGerman()?UIMenuElementStateOff:UIMenuElementStateOn;\n    german.state=CLGerman()?UIMenuElementStateOn:UIMenuElementStateOff;\n    UIBarButtonItem *language=[[UIBarButtonItem alloc] initWithTitle:CLGerman()?@"DE":@"EN" style:UIBarButtonItemStylePlain target:nil action:nil];\n    language.tag=78202; language.tintColor=quality.tintColor;\n    language.menu=[UIMenu menuWithTitle:CLText(@"Sprache") children:@[english,german]];\n    [items addObject:language]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
+          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nextern NSDictionary *CLQuality(void);\nextern NSString *CLText(NSString *);\nextern NSString *CLLanguage(void);\nextern void CLSetLanguage(NSString *);\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=nil;\nstatic BOOL CLSW2ControllerFocus=NO;\n'
+          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLText(CLSW2MenuStatus) ?: CLText(@"SYNC halten");\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:CLText(@"SW2 V13 · %@  |  A: Öffnen · B: Hosts"),status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    CGRect b=UIScreen.mainScreen.nativeBounds; NSNumber *w=@((int)MAX(b.size.width,b.size.height)), *h=@((int)MIN(b.size.width,b.size.height));\n    NSArray *profiles=@[\n       @[[NSString stringWithFormat:CLText(@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s"),w,h],w,h,@60,@35],\n       @[CLText(@"Sparsam · 720p / 30 · 4 Mbit/s"),@1280,@720,@30,@4],\n       @[CLText(@"Ausgewogen · 1080p / 60 · 12 Mbit/s"),@1920,@1080,@60,@12],\n       @[CLText(@"Heimnetz · 1440p / 60 · 30 Mbit/s"),@2560,@1440,@60,@30],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=CLQuality();\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:CLText(@"Moonlight-Standard") image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    NSString *current=[saved[@"enabled"] boolValue]?[NSString stringWithFormat:@"%@ × %@",saved[@"width"],saved[@"height"]]:CLText(@"Qualität");\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:current style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:CLText(@"Profil für nächsten Stream") children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201 && item.tag!=78202) [items addObject:item];\n    [items addObject:quality];\n    NSMutableArray *languageOptions=[NSMutableArray array];\n    NSArray *languageNames=@[@"English",@"Deutsch",@"Español"], *languageCodes=@[@"en",@"de",@"es"];\n    for(NSInteger i=0;i<3;i++) {\n        NSString *code=languageCodes[i];\n        UIAction *choice=[UIAction actionWithTitle:languageNames[i] image:nil identifier:nil handler:^(UIAction *action){\n            CLSetLanguage(code); [weakSelf clSW2InstallQuality]; [weakSelf clSW2MenuPrompt];\n            weakSelf.title=CLText(weakSelf.title);\n        }];\n        choice.state=[CLLanguage() isEqualToString:code]?UIMenuElementStateOn:UIMenuElementStateOff;\n        [languageOptions addObject:choice];\n    }\n    UIBarButtonItem *language=[[UIBarButtonItem alloc] initWithTitle:[CLLanguage() uppercaseString] style:UIBarButtonItemStylePlain target:nil action:nil];\n    language.tag=78202; language.tintColor=quality.tintColor;\n    language.menu=[UIMenu menuWithTitle:CLText(@"Sprache") children:languageOptions];\n    [items addObject:language]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
 
           main=root/"Limelight/ViewControllers/MainFrameViewController.m"
           m=main.read_text()
@@ -1726,8 +1757,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="12"
-          info["CFBundleShortVersionString"]="12.0"
+          info["CFBundleVersion"]="13"
+          info["CFBundleShortVersionString"]="13.0"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -1814,7 +1845,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v12
+          name: Moonlight-SW2-v13
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
