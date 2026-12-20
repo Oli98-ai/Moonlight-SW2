@@ -137,6 +137,16 @@ jobs:
           @property(nonatomic,strong) CBPeripheral *pad;
           @property(nonatomic,strong) NSMutableDictionary<NSString *, CBCharacteristic *> *channels;
           @property(nonatomic,strong) NSTimer *watchdog;
+          @property(nonatomic,strong) UISegmentedControl *tabs;
+          @property(nonatomic,strong) NSArray<UIStackView *> *tabPages;
+          @property(nonatomic,strong) UIScrollView *panelScroll;
+          @property(nonatomic,strong) UIControl *focusedControl;
+          @property(nonatomic,strong) UILabel *summaryStatus, *summaryConfig;
+          @property(nonatomic,strong) UIView *panelShade;
+          @property(nonatomic) uint32_t uiHeld;
+          @property(nonatomic) BOOL menuOnly, menuArmed;
+          @property(nonatomic,copy) void (^menuInput)(uint32_t buttons);
+          @property(nonatomic,copy) void (^menuStatus)(NSString *status);
           @property(nonatomic,strong) NSDate *lastReport;
           @property(nonatomic,weak) UIViewController *host;
           @property(nonatomic,weak) StreamManager *manager;
@@ -225,6 +235,10 @@ jobs:
           -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid;
           -(void)updateRumbleUI;
           -(void)refreshOverlay;
+          -(void)overlayInput:(SW2Input)in;
+          -(void)tabChanged:(UISegmentedControl *)sender;
+          -(void)leaveForQuality;
+          -(void)leaveLibrary;
           -(void)scan;
           -(void)initialize:(NSUInteger)index generation:(NSUInteger)g;
           -(BOOL)sendSample:(uint8_t)sample;
@@ -239,8 +253,8 @@ jobs:
               NSLog(@"SW2: %@",message);
           }
           -(void)show:(NSString *)message {
-              self.status=message; [self note:message];
-              [self.badge setTitle:[@"⚙ SW2 · " stringByAppendingString:message] forState:UIControlStateNormal];
+              self.status=message; [self note:message]; if(self.menuStatus) self.menuStatus(message);
+              [self.badge setTitle:[@"◐ SW2 · " stringByAppendingString:message] forState:UIControlStateNormal];
               [self refreshOverlay];
           }
           -(void)installBadge {
@@ -268,7 +282,8 @@ jobs:
           }
           -(UIButton *)overlayButton:(NSString *)title action:(SEL)action {
               UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-              b.backgroundColor=[UIColor colorWithRed:.13 green:.19 blue:.28 alpha:1]; b.layer.cornerRadius=10;
+              b.backgroundColor=[UIColor colorWithRed:.13 green:.20 blue:.32 alpha:1]; b.layer.cornerRadius=12;
+              b.layer.borderWidth=1; b.layer.borderColor=[UIColor colorWithWhite:1 alpha:.09].CGColor;
               [b setTitleColor:[UIColor colorWithRed:.75 green:.88 blue:1 alpha:1] forState:UIControlStateNormal];
               [b setTitle:title forState:UIControlStateNormal]; b.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
               b.titleLabel.numberOfLines=2; b.titleLabel.textAlignment=NSTextAlignmentCenter;
@@ -283,6 +298,9 @@ jobs:
           -(void)refreshOverlay {
               if(!self.overlay) return;
               BOOL fresh=self.reports>0 && self.lastReport && -[self.lastReport timeIntervalSinceNow]<1;
+              self.summaryStatus.text=fresh?@"● Controller verbunden":(self.status ?: @"Controller nicht verbunden");
+              self.summaryStatus.textColor=fresh?[UIColor colorWithRed:.36 green:.87 blue:.65 alpha:1]:[UIColor colorWithRed:.72 green:.79 blue:.87 alpha:1];
+              self.summaryConfig.text=[NSString stringWithFormat:@"%d × %d  ·  %d FPS  ·  %.1f Mbit/s",self.config.width,self.config.height,self.config.frameRate,self.config.bitRate/1000.];
               self.overlayStatus.text=[NSString stringWithFormat:@"%@  ·  %lu Pakete",self.status ?: @"Nicht verbunden",(unsigned long)self.reports];
               if(fresh) {
                   SW2Input s=self.latest;
@@ -300,6 +318,7 @@ jobs:
           -(void)closeOverlay {
               [self stopGameRumble];
               if(self.rumbleBusy) { [self sendSample:0]; self.rumbleBusy=NO; }
+              self.focusedControl=nil; self.tabs=nil; self.tabPages=nil; self.panelScroll=nil; self.summaryStatus=nil; self.summaryConfig=nil; self.panelShade=nil; self.uiHeld=0;
               [self.overlay removeFromSuperview]; self.overlay=nil; self.overlayStatus=nil; self.overlayInputs=nil; self.overlayLog=nil; self.deadLabel=nil; self.gainLabel=nil;
               self.overlayStats=nil; self.lastStats=nil; self.qualityLabel=nil; self.bitrateLabel=nil; self.bitrateSlider=nil;
               self.resolutionButton=nil; self.fpsButton=nil; self.qualitySwitch=nil; self.audioSwitch=nil;
@@ -491,12 +510,22 @@ jobs:
           -(void)qualityMid { [self setQualityHeight:1080 width:1920 fps:60 mbps:12]; }
           -(void)qualityHigh { [self setQualityHeight:1440 width:2560 fps:60 mbps:30]; }
           -(void)qualityIPad { [self setQualityHeight:2048 width:2732 fps:60 mbps:35]; }
+          // A one-shot, in-memory request consumed by MainFrame after popping.
+          BOOL CLSW2ReconnectRequested=NO;
           -(void)leaveForQuality {
-              UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Stream neu verbinden?" message:@"Die Auswahl ist gespeichert. Starte dieselbe Anwendung erneut in Moonlight, um die neuen Werte zu nutzen. Das PC-Spiel wird nicht beendet oder pausiert." preferredStyle:UIAlertControllerStyleAlert];
-              [a addAction:[UIAlertAction actionWithTitle:@"Abbrechen" style:UIAlertActionStyleCancel handler:nil]];
-              __weak CLSwitch2Stream *weakSelf=self;
-              [a addAction:[UIAlertAction actionWithTitle:@"Zum Menü" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ CLSwitch2Stream *ss=weakSelf; if(ss.leaveStream) ss.leaveStream(); }]];
-              [self.host presentViewController:a animated:YES completion:nil];
+              if(!self.leaveStream) return;
+              CLSW2ReconnectRequested=YES; self.leaveStream();
+          }
+          -(void)leaveLibrary {
+              CLSW2ReconnectRequested=NO; if(self.leaveStream) self.leaveStream();
+          }
+          -(void)qualityMax { [self setQualityHeight:2160 width:3840 fps:60 mbps:50]; }
+          -(void)changeBadge:(UISwitch *)sender {
+              [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2HideBadge"]; self.badge.alpha=sender.on?.18:1;
+          }
+          -(void)changeShade:(UISlider *)sender {
+              self.panelShade.backgroundColor=[UIColor colorWithWhite:0 alpha:sender.value];
+              [NSUserDefaults.standardUserDefaults setFloat:sender.value forKey:@"CLSW2Shade"];
           }
           -(UIStackView *)switchRow:(NSString *)title control:(UISwitch *)control {
               UIStackView *r=[[UIStackView alloc] initWithArrangedSubviews:@[[self overlayLabel:title size:15 strong:YES],control]];
@@ -508,7 +537,7 @@ jobs:
               self.qualitySwitch=[UISwitch new]; [self.qualitySwitch addTarget:self action:@selector(changeQualityEnabled:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:@"Eigene Qualität verwenden" control:self.qualitySwitch]];
               [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"Sparsam" action:@selector(qualityLow)],[self overlayButton:@"Ausgewogen" action:@selector(qualityMid)],[self overlayButton:@"Heimnetz" action:@selector(qualityHigh)]]]];
-              [stack addArrangedSubview:[self overlayButton:@"iPad Pro 12,9″ · 2732 × 2048 / 60 FPS" action:@selector(qualityIPad)]];
+              [stack addArrangedSubview:[self buttonRow:@[[self overlayButton:@"iPad nativ · 35 Mbit/s" action:@selector(qualityIPad)],[self overlayButton:@"4K · 50 Mbit/s" action:@selector(qualityMax)]]]];
               [stack addArrangedSubview:[self overlayLabel:@"4:3-Auflösungen benötigen einen passenden PC-/virtuellen Bildschirm. Im Spiel ggf. die gleiche Auflösung auswählen." size:13 strong:NO]];
               self.resolutionButton=[self overlayButton:@"Auflösung" action:NULL]; self.fpsButton=[self overlayButton:@"FPS" action:NULL];
               __weak CLSwitch2Stream *weakSelf=self;
@@ -544,10 +573,13 @@ jobs:
               self.adaptiveLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.adaptiveLabel];
               self.audioSwitch=[UISwitch new]; [self.audioSwitch addTarget:self action:@selector(changeAudio:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:@"Ton auch am PC abspielen" control:self.audioSwitch]];
-              [stack addArrangedSubview:[self overlayButton:@"Stream-Menü öffnen" action:@selector(leaveForQuality)]];
+              [stack addArrangedSubview:[self overlayButton:@"Übernehmen & neu verbinden" action:@selector(leaveForQuality)]];
+              [self refreshQuality];
+          }
+          -(void)buildStats:(UIStackView *)stack {
               [stack addArrangedSubview:[self overlayLabel:@"LIVE-STATISTIK" size:12 strong:YES]];
               self.overlayStats=[self overlayLabel:@"" size:13 strong:NO]; self.overlayStats.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-              [stack addArrangedSubview:self.overlayStats]; [self refreshQuality];
+              [stack addArrangedSubview:self.overlayStats];
           }
           -(uint32_t)mappedButtons:(SW2Input)input {
               uint32_t raw=SW2Buttons(input), result=0;
@@ -592,41 +624,147 @@ jobs:
               float scaled=(float)(mag-dead)/(1500-dead)*32767*self.gain;
               int value=(int)fminf(scaled,32767); return (int16_t)(delta<0?-value:value);
           }
+          -(UIStackView *)newPage {
+              UIStackView *page=[UIStackView new]; page.axis=UILayoutConstraintAxisVertical; page.spacing=12;
+              page.layoutMarginsRelativeArrangement=YES; page.layoutMargins=UIEdgeInsetsMake(15,15,15,15);
+              page.backgroundColor=[UIColor colorWithRed:.11 green:.16 blue:.23 alpha:1]; page.layer.cornerRadius=16;
+              return page;
+          }
+          -(void)focus:(UIControl *)control {
+              self.focusedControl.layer.borderWidth=0;
+              self.focusedControl=control;
+              if(!control) return;
+              control.layer.borderWidth=2; control.layer.borderColor=[UIColor colorWithRed:.39 green:.67 blue:1 alpha:1].CGColor;
+              control.layer.cornerRadius=10;
+              if([control isDescendantOfView:self.panelScroll]) {
+                  CGRect r=[control convertRect:control.bounds toView:self.panelScroll];
+                  [self.panelScroll scrollRectToVisible:CGRectInset(r,-6,-12) animated:YES];
+              }
+          }
+          -(void)collectControls:(UIView *)view into:(NSMutableArray<UIControl *> *)list {
+              if(view.hidden || view.alpha<.1) return;
+              if([view isKindOfClass:UIControl.class] && ((UIControl *)view).enabled) { [list addObject:(UIControl *)view]; return; }
+              for(UIView *v in view.subviews) [self collectControls:v into:list];
+          }
+          -(NSArray<UIControl *> *)activeControls {
+              NSMutableArray *list=[NSMutableArray array];
+              NSInteger n=self.tabs.selectedSegmentIndex;
+              if(n>=0 && n<(NSInteger)self.tabPages.count) [self collectControls:self.tabPages[n] into:list];
+              return list;
+          }
+          -(void)tabChanged:(UISegmentedControl *)sender {
+              [self focus:nil];
+              for(NSInteger i=0;i<(NSInteger)self.tabPages.count;i++) self.tabPages[i].hidden=i!=sender.selectedSegmentIndex;
+              [self.panelScroll setContentOffset:CGPointZero animated:NO];
+          }
+          -(void)cycle:(UIButton *)b direction:(int)delta {
+              NSArray *choices=nil; NSString *key=nil; id old=nil;
+              if(b==self.resolutionButton) {
+                  choices=@[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]];
+                  old=@[self.quality[@"width"] ?: @1920,self.quality[@"height"] ?: @1080];
+              } else if(b==self.fpsButton) { choices=@[@30,@60,@120]; key=@"fps"; old=self.quality[key]; }
+              else if(b==self.codecButton) { choices=@[@"auto",@"hevc",@"h264"]; key=@"codec"; old=self.quality[key] ?: @"auto"; }
+              else if(b==self.rumbleModeButton) {
+                  [self stopGameRumble]; self.rumbleMode=(self.rumbleMode+delta+3)%3;
+                  [NSUserDefaults.standardUserDefaults setInteger:self.rumbleMode forKey:@"CLSW2RumbleMode"]; [self updateRumbleUI]; return;
+              } else if(b==self.mapSourceButton) { self.mapSource=(self.mapSource+delta+(NSInteger)CLMapFlags().count)%CLMapFlags().count; [self refreshMapping]; return; }
+              else if(b==self.mapTargetButton) {
+                  NSArray *flags=CLMapFlags(); choices=[flags arrayByAddingObject:@0];
+                  NSNumber *f=flags[self.mapSource]; old=self.mapping[f.stringValue] ?: f; NSInteger i=[choices indexOfObject:old]; if(i==NSNotFound) i=0;
+                  self.mapping[f.stringValue]=choices[(i+delta+(NSInteger)choices.count)%choices.count];
+                  [NSUserDefaults.standardUserDefaults setObject:self.mapping forKey:@"CLSW2Mapping"]; [self refreshMapping]; return;
+              }
+              if(!choices.count) { [b sendActionsForControlEvents:UIControlEventTouchUpInside]; return; }
+              NSInteger i=[choices indexOfObject:old]; if(i==NSNotFound) i=0;
+              id next=choices[(i+delta+(NSInteger)choices.count)%choices.count];
+              if(key) self.quality[key]=next; else { self.quality[@"width"]=next[0]; self.quality[@"height"]=next[1]; }
+              self.quality[@"enabled"]=@YES; [self saveQuality];
+          }
+          -(void)overlayInput:(SW2Input)in {
+              uint32_t flags=SW2Buttons(in), pressed=flags&~self.uiHeld; self.uiHeld=flags;
+              if(!pressed || self.host.presentedViewController) return;
+              if(pressed&A_FLAG) { [self closeOverlay]; return; } // physical Nintendo B
+              if(pressed&(LB_FLAG|RB_FLAG)) {
+                  NSInteger idx=(self.tabs.selectedSegmentIndex+((pressed&RB_FLAG)?1:-1)+4)%4;
+                  self.tabs.selectedSegmentIndex=idx; [self tabChanged:self.tabs]; return;
+              }
+              NSArray<UIControl *> *list=[self activeControls]; if(!list.count) return;
+              NSInteger i=self.focusedControl?[list indexOfObject:self.focusedControl]:NSNotFound;
+              if(i==NSNotFound) { [self focus:list[0]]; return; }
+              if(pressed&(UP_FLAG|DOWN_FLAG)) {
+                  i=MAX(0,MIN((NSInteger)list.count-1,i+((pressed&DOWN_FLAG)?1:-1))); [self focus:list[i]]; return;
+              }
+              UIControl *c=list[i];
+              int delta=(pressed&LEFT_FLAG)?-1:1;
+              if([c isKindOfClass:UISlider.class] && (pressed&(LEFT_FLAG|RIGHT_FLAG))) {
+                  UISlider *v=(UISlider *)c; v.value=fmaxf(v.minimumValue,fminf(v.maximumValue,v.value+delta*(v.maximumValue-v.minimumValue)/20)); [v sendActionsForControlEvents:UIControlEventValueChanged]; return;
+              }
+              if(pressed&(B_FLAG|LEFT_FLAG|RIGHT_FLAG)) { // Nintendo A selects; left/right cycle menu values
+                  if([c isKindOfClass:UISwitch.class]) { UISwitch *v=(UISwitch *)c; [v setOn:!v.on animated:YES]; [v sendActionsForControlEvents:UIControlEventValueChanged]; }
+                  else if([c isKindOfClass:UIButton.class]) {
+                      UIButton *v=(UIButton *)c;
+                      if(v.menu) [self cycle:v direction:delta]; else if(pressed&B_FLAG) [v sendActionsForControlEvents:UIControlEventTouchUpInside];
+                  }
+              }
+          }
           -(void)openDiagnostics {
               if(!self.running || self.overlay || !self.host.view) return;
               if(self.arrived) LiSendMultiControllerEvent(0,1,0,0,0,0,0,0,0);
               [self stopGameRumble]; self.neutralSent=YES; self.badge.hidden=YES;
               UIView *view=self.host.view; UIView *shade=[UIView new]; self.overlay=shade;
-              shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.64]; shade.translatesAutoresizingMaskIntoConstraints=NO;
+              NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+              CGFloat alpha=[defaults objectForKey:@"CLSW2Shade"]?[defaults floatForKey:@"CLSW2Shade"]:.52;
+              shade.backgroundColor=[UIColor colorWithWhite:0 alpha:alpha]; self.panelShade=shade; shade.translatesAutoresizingMaskIntoConstraints=NO;
               [view addSubview:shade];
               UIView *panel=[UIView new]; panel.translatesAutoresizingMaskIntoConstraints=NO;
-              panel.backgroundColor=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1]; panel.layer.cornerRadius=22; panel.clipsToBounds=YES;
+              panel.backgroundColor=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:.97]; panel.layer.cornerRadius=24; panel.clipsToBounds=YES;
+              panel.layer.borderColor=[UIColor colorWithWhite:1 alpha:.14].CGColor; panel.layer.borderWidth=1;
               [shade addSubview:panel];
               UILayoutGuide *safe=shade.safeAreaLayoutGuide;
-              NSLayoutConstraint *width=[panel.widthAnchor constraintEqualToConstant:540]; width.priority=UILayoutPriorityDefaultHigh;
+              NSLayoutConstraint *width=[panel.widthAnchor constraintEqualToConstant:700]; width.priority=UILayoutPriorityDefaultHigh;
               [NSLayoutConstraint activateConstraints:@[
                 [shade.leadingAnchor constraintEqualToAnchor:view.leadingAnchor],[shade.trailingAnchor constraintEqualToAnchor:view.trailingAnchor],
                 [shade.topAnchor constraintEqualToAnchor:view.topAnchor],[shade.bottomAnchor constraintEqualToAnchor:view.bottomAnchor],
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"Moonlight · Steuerung" size:23 strong:YES];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2" size:25 strong:YES];
               UIButton *close=[self overlayButton:@"Fertig" action:@selector(closeOverlay)];
               UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
               [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
               header.translatesAutoresizingMaskIntoConstraints=NO; [panel addSubview:header];
-              UIScrollView *scroll=[UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints=NO; scroll.alwaysBounceVertical=YES; [panel addSubview:scroll];
+              self.tabs=[[UISegmentedControl alloc] initWithItems:@[@"Übersicht",@"Controller",@"Stream",@"Diagnose"]];
+              self.tabs.selectedSegmentIndex=0;
+              self.tabs.selectedSegmentTintColor=[UIColor colorWithRed:.19 green:.42 blue:.76 alpha:1];
+              [self.tabs setTitleTextAttributes:@{NSForegroundColorAttributeName:UIColor.whiteColor,NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
+              self.tabs.translatesAutoresizingMaskIntoConstraints=NO; [self.tabs addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged]; [panel addSubview:self.tabs];
+              UIScrollView *scroll=[UIScrollView new]; self.panelScroll=scroll; scroll.translatesAutoresizingMaskIntoConstraints=NO; scroll.alwaysBounceVertical=YES; [panel addSubview:scroll];
               UIStackView *stack=[UIStackView new]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=13; stack.translatesAutoresizingMaskIntoConstraints=NO;
               [scroll addSubview:stack];
               [NSLayoutConstraint activateConstraints:@[
                 [header.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:18],[header.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-18],
                 [header.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],
-                [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-10],
+                [self.tabs.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:14],[self.tabs.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:18],[self.tabs.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-18],[self.tabs.heightAnchor constraintEqualToConstant:38],
+                [scroll.topAnchor constraintEqualToAnchor:self.tabs.bottomAnchor constant:14],[scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-10],
                 [scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:18],[scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-18],
                 [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
                 [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
                 [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
-              [stack addArrangedSubview:[self overlayLabel:@"GL + GR gleichzeitig öffnet oder schließt das Overlay." size:13 strong:NO]];
+              UIStackView *overview=[self newPage], *controller=[self newPage], *quality=[self newPage], *diagnose=[self newPage];
+              self.tabPages=@[overview,controller,quality,diagnose]; for(UIStackView *page in self.tabPages) [stack addArrangedSubview:page];
+              [overview addArrangedSubview:[self overlayLabel:self.config.appName ?: @"Aktiver Stream" size:26 strong:YES]];
+              self.summaryStatus=[self overlayLabel:@"" size:15 strong:YES]; [overview addArrangedSubview:self.summaryStatus];
+              self.summaryConfig=[self overlayLabel:@"" size:17 strong:YES]; [overview addArrangedSubview:self.summaryConfig];
+              [self buildStats:overview];
+              UIButton *resume=[self overlayButton:@"▶  Weiterspielen" action:@selector(closeOverlay)]; resume.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
+              [overview addArrangedSubview:resume];
+              [overview addArrangedSubview:[self overlayButton:@"Zur Spielebibliothek (Stream trennen)" action:@selector(leaveLibrary)]];
+              [overview addArrangedSubview:[self overlayLabel:@"Overlay-Hintergrund" size:13 strong:YES]];
+              UISlider *shadeSlider=[UISlider new]; shadeSlider.minimumValue=.15; shadeSlider.maximumValue=.85; shadeSlider.value=alpha; [shadeSlider addTarget:self action:@selector(changeShade:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:shadeSlider];
+              UISwitch *quiet=[UISwitch new]; quiet.on=[defaults boolForKey:@"CLSW2HideBadge"]; [quiet addTarget:self action:@selector(changeBadge:) forControlEvents:UIControlEventValueChanged];
+              [overview addArrangedSubview:[self switchRow:@"Statusanzeige abblenden" control:quiet]];
+              [overview addArrangedSubview:[self overlayLabel:@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück" size:12 strong:NO]];
+              stack=controller;
               [stack addArrangedSubview:[self overlayLabel:@"SWITCH 2 PRO CONTROLLER" size:12 strong:YES]];
               self.overlayStatus=[self overlayLabel:@"" size:19 strong:YES]; [stack addArrangedSubview:self.overlayStatus];
               self.overlayInputs=[self overlayLabel:@"" size:14 strong:NO]; self.overlayInputs.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
@@ -657,7 +795,7 @@ jobs:
               [rumble addTarget:self action:@selector(changeRumbleStrength:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:rumble];
               [self updateRumbleUI];
               [stack addArrangedSubview:[self overlayButton:@"Vibration testen" action:@selector(overlayRumble)]];
-              [self buildQuality:stack];
+              [self buildQuality:quality];
               [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
               self.deadLabel=[self overlayLabel:[NSString stringWithFormat:@"Stick-Totzone · %ld",(long)self.deadZone] size:15 strong:YES]; [stack addArrangedSubview:self.deadLabel];
               UISlider *dead=[UISlider new]; dead.minimumValue=0; dead.maximumValue=450; dead.value=self.deadZone; [dead addTarget:self action:@selector(changeDead:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:dead];
@@ -665,11 +803,12 @@ jobs:
               UISlider *gain=[UISlider new]; gain.minimumValue=.5; gain.maximumValue=1.5; gain.value=self.gain; [gain addTarget:self action:@selector(changeGain:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:gain];
               [stack addArrangedSubview:[self overlayButton:@"Standardwerte" action:@selector(overlayDefaults)]];
               [self buildMapping:stack];
+              stack=diagnose;
               [stack addArrangedSubview:[self overlayLabel:@"DIAGNOSE" size:12 strong:YES]];
               self.overlayLog=[self overlayLabel:@"" size:12 strong:NO]; self.overlayLog.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.overlayLog];
               [stack addArrangedSubview:[self overlayButton:@"Diagnose kopieren" action:@selector(overlayCopy)]];
               [stack addArrangedSubview:[self overlayLabel:@"Der Stream läuft weiter. SW2-Eingaben sind bei geöffnetem Overlay gesperrt. Auflösung und Bitrate gelten erst beim nächsten Stream." size:12 strong:NO]];
-              [self refreshOverlay];
+              [self tabChanged:self.tabs]; [self refreshOverlay];
           }
           -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid {
               CBCharacteristic *c=self.channels[uuid]; CBPeripheral *p=self.pad;
@@ -718,7 +857,7 @@ jobs:
               self.mapSource=0; self.comboHeld=NO;
               self.deadZone=[defaults objectForKey:@"CLSW2DeadZone"]?MAX(0,MIN(450,[defaults integerForKey:@"CLSW2DeadZone"])):160;
               self.gain=[defaults objectForKey:@"CLSW2Gain"]?fmaxf(.5,fminf(1.5,[defaults floatForKey:@"CLSW2Gain"])):1; self.lockedUntilNeutral=NO;
-              [self installBadge]; [self show:@"Bluetooth startet"];
+              if(!self.menuOnly) [self installBadge]; self.menuArmed=NO; self.uiHeld=0; [self show:@"Bluetooth startet"];
               if (![[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSBluetoothAlwaysUsageDescription"]) {
                   [self show:@"Bluetooth-Datenschutztext fehlt"];
                   return;
@@ -726,14 +865,15 @@ jobs:
               self.running=YES;
               self.central=[[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
               __weak CLSwitch2Stream *weakSelf=self;
-              self.rumbleTimer=[NSTimer timerWithTimeInterval:.005 repeats:YES block:^(NSTimer *timer) {
+              if(!self.menuOnly) { self.rumbleTimer=[NSTimer timerWithTimeInterval:.005 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf; if(!s || !s.running) { [timer invalidate]; return; } [s rumbleTick];
               }];
-              [NSRunLoop.mainRunLoop addTimer:self.rumbleTimer forMode:NSRunLoopCommonModes];
+              [NSRunLoop.mainRunLoop addTimer:self.rumbleTimer forMode:NSRunLoopCommonModes]; }
               self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf;
                   if(!s || !s.running) { [timer invalidate]; return; }
-                  [s networkTick];
+                  if(!s.menuOnly) [s networkTick];
+                  if(!s.menuOnly && !s.overlay && s.badge && [NSUserDefaults.standardUserDefaults boolForKey:@"CLSW2HideBadge"] && s.arrived) s.badge.alpha=.18;
                   if(s.gameSampleActive && (!s.lastGameEvent || -[s.lastGameEvent timeIntervalSinceNow]>1.1 || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive || s.overlay || !s.lastReport || -[s.lastReport timeIntervalSinceNow]>.35)) [s stopGameRumble];
                   [s refreshOverlay];
                   if(s.pad && !s.reports && s.attemptTime && -[s.attemptTime timeIntervalSinceNow]>20) {
@@ -768,7 +908,15 @@ jobs:
           }
           -(void)centralManagerDidUpdateState:(CBCentralManager *)central {
               if(central!=self.central) return;
-              if(central.state==CBManagerStatePoweredOn) [self scan];
+              if(central.state==CBManagerStatePoweredOn) {
+                  NSString *saved=[NSUserDefaults.standardUserDefaults stringForKey:@"CLSW2PeripheralID"];
+                  NSUUID *uuid=saved?[[NSUUID alloc] initWithUUIDString:saved]:nil;
+                  CBPeripheral *p=uuid?[[central retrievePeripheralsWithIdentifiers:@[uuid]] firstObject]:nil;
+                  if(p && !self.pad) {
+                      self.pad=p; self.generation++; self.attemptTime=[NSDate date]; self.reports=0; self.setupStarted=NO;
+                      [self show:@"Verbinde bekannten Controller"]; [central connectPeripheral:p options:nil];
+                  } else [self scan];
+              }
               else [self show:[NSString stringWithFormat:@"Bluetooth Status %ld",(long)central.state]];
           }
           -(void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)p advertisementData:(NSDictionary<NSString *,id> *)ad RSSI:(NSNumber *)rssi {
@@ -795,6 +943,7 @@ jobs:
           }
           -(void)lost:(CBPeripheral *)p {
               if(p!=self.pad) return;
+              self.menuArmed=NO; self.uiHeld=0;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
               self.nativeActive=NO; self.gameLow=0; self.gameHigh=0; self.testUntil=0; self.rumbleSeq=0; self.lastNativeSend=0; self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.gameSampleActive=NO; self.lastGameSample=nil; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
               [self scan];
@@ -842,9 +991,19 @@ jobs:
           -(void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
               if(!self.running || p!=self.pad || error || ![c.UUID.UUIDString.uppercaseString isEqualToString:@"7492866C-EC3E-4619-8258-32755FFCC0F8"]) return;
               SW2Input s; if(!SW2Decode(c.value.bytes,c.value.length,&s)) { if(!self.reports) [self note:[NSString stringWithFormat:@"Paketlänge %lu",(unsigned long)c.value.length]]; return; }
-              self.latest=s; self.reports++; if(self.reports==1) [self show:@"Eingaben empfangen"];
+              self.latest=s; self.reports++; if(self.reports==1) {
+                  [NSUserDefaults.standardUserDefaults setObject:p.identifier.UUIDString forKey:@"CLSW2PeripheralID"];
+                  [self show:self.menuOnly?@"Controller verbunden":@"Eingaben empfangen"];
+              }
               self.lastReport=[NSDate date];
               if([UIApplication sharedApplication].applicationState!=UIApplicationStateActive) return;
+              if(self.menuOnly) {
+                  uint32_t flags=SW2Buttons(s);
+                  if(!self.menuArmed) { self.uiHeld=flags; if(!flags) self.menuArmed=YES; return; }
+                  uint32_t pressed=flags&~self.uiHeld; self.uiHeld=flags;
+                  if(pressed && self.menuInput) self.menuInput(pressed);
+                  return;
+              }
               if(!self.arrived) {
                   uint32_t supported=PLAY_FLAG|BACK_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG|LB_FLAG|RB_FLAG|LS_CLK_FLAG|RS_CLK_FLAG|A_FLAG|B_FLAG|X_FLAG|Y_FLAG|SPECIAL_FLAG;
                   int result=LiSendControllerArrivalEvent(0,1,LI_CTYPE_XBOX,supported,LI_CCAP_RUMBLE);
@@ -863,7 +1022,8 @@ jobs:
               BOOL combo=(s.extra&0x0c)==0x0c;
               if(combo && !self.comboHeld) { if(self.overlay) [self closeOverlay]; else [self openDiagnostics]; }
               self.comboHeld=combo;
-              if(combo || self.overlay) return;
+              if(combo) { self.uiHeld=SW2Buttons(s); return; }
+              if(self.overlay) { [self overlayInput:s]; return; }
               if(self.lockedUntilNeutral) {
                   BOOL neutral=(SW2Buttons(s)==0 && !(s.face&32) && !(s.directions&32) && abs((int)s.x[0]-self.cx)<200 && abs((int)s.x[1]-self.cy)<200 && abs((int)s.x[2]-self.rx)<200 && abs((int)s.x[3]-self.ry)<200);
                   if(!neutral) return; self.lockedUntilNeutral=NO;
@@ -877,9 +1037,16 @@ jobs:
 
           // Stream lifecycle entry points. Single experimental controller, player 1.
           static CLSwitch2Stream *CLActiveSW2;
+          static CLSwitch2Stream *CLMenuSW2;
+          void CLSW2StopMenu(void) { [CLMenuSW2 stop]; CLMenuSW2=nil; }
+          void CLSW2StartMenu(UIViewController *host, void (^input)(uint32_t), void (^status)(NSString *)) {
+              if(CLMenuSW2.host==host && CLMenuSW2.running) return;
+              CLSW2StopMenu(); CLMenuSW2=[CLSwitch2Stream new]; CLMenuSW2.host=host; CLMenuSW2.menuOnly=YES;
+              CLMenuSW2.menuInput=input; CLMenuSW2.menuStatus=status; [CLMenuSW2 start];
+          }
           static void CLStartSwitch2(UIViewController *host, StreamConfiguration *config, StreamManager *manager, void (^leaveStream)(void)) {
               dispatch_async(dispatch_get_main_queue(),^{
-                  [CLActiveSW2 stop]; CLActiveSW2=[CLSwitch2Stream new]; CLActiveSW2.host=host; CLActiveSW2.config=config; CLActiveSW2.manager=manager; CLActiveSW2.leaveStream=leaveStream; [CLActiveSW2 start];
+                  CLSW2StopMenu(); [CLActiveSW2 stop]; CLActiveSW2=[CLSwitch2Stream new]; CLActiveSW2.host=host; CLActiveSW2.config=config; CLActiveSW2.manager=manager; CLActiveSW2.leaveStream=leaveStream; [CLActiveSW2 start];
               });
           }
           static void CLForwardRumble(UIViewController *host, uint16_t number, uint16_t low, uint16_t high) {
@@ -944,12 +1111,36 @@ jobs:
           if "UIViewReservedRegion" in layout and n!=1:
               raise SystemExit("Cannot guard reserved display regions")
           osc.write_text(layout)
+          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=@"SYNC halten";\nstatic BOOL CLSW2ControllerFocus=NO;\n'
+          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLSW2MenuStatus ?: @"SYNC halten";\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:@"SW2 · %@  |  A: Öffnen · B: Hosts",status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    NSArray *profiles=@[\n       @[@"Sparsam · 720p / 30 · 4 Mbit/s",@1280,@720,@30,@4],\n       @[@"Ausgewogen · 1080p / 60 · 12 Mbit/s",@1920,@1080,@60,@12],\n       @[@"Heimnetz · 1440p / 60 · 30 Mbit/s",@2560,@1440,@60,@30],\n       @[@"iPad Pro 12,9″ · 2732 × 2048 / 60 · 35 Mbit/s",@2732,@2048,@60,@35],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=[defaults dictionaryForKey:@"CLSW2Quality"] ?: @{};\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:@"Moonlight-Standard" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:@"Qualität" style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:@"Profil für nächsten Stream" children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201) [items addObject:item];\n    [items addObject:quality]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
+
+          main=root/"Limelight/ViewControllers/MainFrameViewController.m"
+          m=main.read_text()
+          def mreplace(pattern,replacement):
+              global m
+              m,n=re.subn(pattern,replacement,m,count=1)
+              if n!=1: raise SystemExit("Missing main menu anchor: "+pattern)
+          m="#import <Limelight.h>\n"+MAIN_DECL+"\n"+m
+          m=m.replace("0.122 green:0.129 blue:0.141","0.055 green:0.085 blue:0.135")
+          m=m.replace('self.title = _selectedHost.name;', 'self.title = [NSString stringWithFormat:@"Moonlight SW2 · %@", _selectedHost.name];')
+          m=m.replace('self.title = @"Select Host";','self.title = @"Moonlight SW2 · PCs";')
+          m=m.replace('self.title = @"Searching for PCs on your network...";','self.title = @"Moonlight SW2 · Suche nach PCs";')
+          mreplace(r"(\[super viewDidAppear:animated\];)",r"\1\n#if !TARGET_OS_TV\n    [self clSW2ActivateMenu]; [self clSW2ResumeIfRequested];\n#endif")
+          mreplace(r"(-\s*\(void\)\s*viewDidDisappear:\s*\(BOOL\)\s*animated\s*\{\s*\[super viewDidDisappear:animated\];)",r"\1\n#if !TARGET_OS_TV\n    CLSW2StopMenu();\n#endif")
+          mreplace(r"(\[super viewDidLayoutSubviews\];)",r"\1\n#if !TARGET_OS_TV\n    [self clSW2ApplyMenuTheme];\n#endif")
+          mreplace(r"(\s*return cell;\s*\}\s*-\s*\(NSInteger\)\s*numberOfSectionsInCollectionView)",r"\n#if !TARGET_OS_TV\n    cell.layer.cornerRadius=16;\n    cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n    cell.layer.borderWidth=(CLSW2ControllerFocus && indexPath.row==CLSW2SelectedIndex)?3:0;\n#endif\1")
+          i=m.rfind("@end")
+          assert i>0
+          if not re.search(r"-\s*\(void\)\s*viewWillDisappear:",m):
+              MAIN_METHODS += "\n#if !TARGET_OS_TV\n- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; CLSW2StopMenu(); }\n#endif\n"
+          m=m[:i]+MAIN_METHODS+"\n"+m[i:]
+          main.write_text(m)
           plist=root/"Limelight/Limelight-Info.plist"
           info=plistlib.loads(plist.read_bytes())
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="6"
+          info["CFBundleVersion"]="7"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -1000,7 +1191,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v6
+          name: Moonlight-SW2-v7
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
