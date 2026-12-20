@@ -8,12 +8,21 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
+      - name: Checkout SW2 assets
+        uses: actions/checkout@v4
       - name: Fetch, patch and build Moonlight
         shell: bash
         run: |
           set -euo pipefail
           git clone --recursive https://github.com/moonlight-stream/moonlight-ios.git upstream
           git -C upstream rev-parse HEAD | tee upstream-revision.txt
+          # Replace the upstream iOS app icon with original SW2 art.
+          ICONSET="$(find upstream/Limelight/Images.xcassets -type d -name AppIcon.appiconset -print -quit)"
+          test -n "$ICONSET"
+          sips -z 1024 1024 -s format png "$GITHUB_WORKSPACE/SW2-AppIcon.png" --out "$ICONSET/SW2-1024.png"
+          cat > "$ICONSET/Contents.json" <<'SW2_ICON_EOF'
+          {"images":[{"filename":"SW2-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          SW2_ICON_EOF
           cat > upstream/Limelight/ViewControllers/Switch2Decode.h <<'CL_SOURCE_EOF'
           #pragma once
           #include <stdint.h>
