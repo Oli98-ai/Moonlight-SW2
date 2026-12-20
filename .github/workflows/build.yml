@@ -62,6 +62,31 @@ jobs:
               if(s.extra&1) flags|=0x0400;
               return flags;
           }
+
+          // Experimental SW2 native BLE rumble (33 byte, dual actuator).
+          // Protocol research: https://github.com/ndeadly/switch2_controller_research
+          static inline unsigned SW2RumbleAmp(uint16_t input, unsigned percent) {
+              if(percent>150) percent=150;
+              unsigned a=(unsigned)(((uint64_t)input*450*percent+3276750)/6553500);
+              return a>650?650:a;
+          }
+          static inline void SW2RumblePacket(uint8_t b[33], uint8_t seq, unsigned frames,
+                                             uint16_t low, uint16_t high, unsigned percent) {
+              b[0]=0;
+              frames=frames==1?1:3;
+              for(unsigned side=0;side<2;side++) {
+                  unsigned a=SW2RumbleAmp(side?high:low,percent);
+                  uint8_t *block=b+1+16*side;
+                  block[0]=(uint8_t)(0x40|(frames<<4)|(seq&15));
+                  for(unsigned j=0;j<3;j++) {
+                      // each sample: LF frequency, LF amplitude, HF frequency, HF amplitude.
+                      unsigned active=j<frames?a:0;
+                      uint64_t bits=415ULL|((uint64_t)(side?0:active)<<10)
+                           |(478ULL<<20)|((uint64_t)(side?active:0)<<30);
+                      for(unsigned k=0;k<5;k++) block[1+5*j+k]=(uint8_t)(bits>>(8*k));
+                  }
+              }
+          }
           CL_SOURCE_EOF
           cat > upstream/Limelight/ViewControllers/Switch2Streaming.inc <<'CL_SOURCE_EOF'
           // Controller Lab experiment: original implementation of the documented
@@ -148,6 +173,15 @@ jobs:
           @property(nonatomic) NSUInteger rumbleEvents;
           @property(nonatomic) NSUInteger rumbleSamples;
           @property(nonatomic) uint8_t lastSampleID;
+          @property(nonatomic,strong) NSTimer *rumbleTimer;
+          @property(nonatomic,strong) UILabel *rumbleStrengthLabel;
+          @property(nonatomic,strong) UIButton *rumbleModeButton;
+          @property(nonatomic) NSInteger rumbleMode, rumblePercent;
+          @property(nonatomic) uint16_t gameLow, gameHigh;
+          @property(nonatomic) uint8_t rumbleSeq;
+          @property(nonatomic) BOOL nativeActive;
+          @property(nonatomic) NSUInteger nativePackets;
+          @property(nonatomic) NSTimeInterval lastNativeSend, testStart, testUntil;
           @property(nonatomic,strong) UIButton *badge;
           @property(nonatomic,strong) UIView *overlay;
           @property(nonatomic,strong) UILabel *overlayStatus;
@@ -185,6 +219,11 @@ jobs:
           -(void)networkStatus:(int)status;
           -(void)networkTick;
           -(void)stopGameRumble;
+          -(void)rumbleTick;
+          -(BOOL)nativeRumbleAvailable;
+          -(BOOL)sendNativeLow:(uint16_t)low high:(uint16_t)high;
+          -(BOOL)writeBytes:(const uint8_t *)bytes length:(NSUInteger)length channel:(NSString *)uuid;
+          -(void)updateRumbleUI;
           -(void)refreshOverlay;
           -(void)scan;
           -(void)initialize:(NSUInteger)index generation:(NSUInteger)g;
@@ -254,17 +293,19 @@ jobs:
                   NSString *stats=[self.manager getStatsOverlayText];
                   self.overlayStats.text=stats.length?stats:@"Noch keine Stream-Statistik verfügbar.";
               }
-              self.gameRumbleLabel.text=[NSString stringWithFormat:@"Spiel-Rumble: %lu Ereignisse · %lu gesendete Effekte",(unsigned long)self.rumbleEvents,(unsigned long)self.rumbleSamples];
+              self.gameRumbleLabel.text=[NSString stringWithFormat:@"Rumble: %lu Ereignisse · %lu native TX · %lu Presets\n%@",(unsigned long)self.rumbleEvents,(unsigned long)self.nativePackets,(unsigned long)self.rumbleSamples,[self nativeRumbleAvailable]?@"Nativer BLE-Kanal verfügbar":@"Nativer BLE-Kanal nicht verfügbar; Preset-Fallback"];
               NSArray *lines=self.logLines ?: @[]; NSUInteger n=MIN((NSUInteger)5,lines.count);
               self.overlayLog.text=n?[[lines subarrayWithRange:NSMakeRange(lines.count-n,n)] componentsJoinedByString:@"\n"]:@"Noch keine Diagnose.";
           }
           -(void)closeOverlay {
+              [self stopGameRumble];
+              if(self.rumbleBusy) { [self sendSample:0]; self.rumbleBusy=NO; }
               [self.overlay removeFromSuperview]; self.overlay=nil; self.overlayStatus=nil; self.overlayInputs=nil; self.overlayLog=nil; self.deadLabel=nil; self.gainLabel=nil;
               self.overlayStats=nil; self.lastStats=nil; self.qualityLabel=nil; self.bitrateLabel=nil; self.bitrateSlider=nil;
               self.resolutionButton=nil; self.fpsButton=nil; self.qualitySwitch=nil; self.audioSwitch=nil;
               self.mapSourceButton=nil; self.mapTargetButton=nil;
               self.optimizeSwitch=nil; self.adaptiveSwitch=nil; self.codecButton=nil; self.adaptiveLabel=nil;
-              self.gameRumbleSwitch=nil; self.gameRumbleLabel=nil;
+              self.gameRumbleSwitch=nil; self.gameRumbleLabel=nil; self.rumbleModeButton=nil; self.rumbleStrengthLabel=nil;
               self.badge.hidden=NO; self.lockedUntilNeutral=YES;
           }
           -(void)overlayReconnect { [self start]; [self openDiagnostics]; }
@@ -274,7 +315,24 @@ jobs:
               for(int i=0;i<4;i++) if(abs((int)s.x[i]-2048)>450) { [self note:@"Kalibrierung: Sticks zuerst loslassen"]; return; }
               self.cx=s.x[0]; self.cy=s.x[1]; self.rx=s.x[2]; self.ry=s.x[3]; self.calibrated=YES; [self note:@"Stick-Mittelpunkte neu kalibriert"];
           }
+          -(BOOL)nativeRumbleAvailable {
+              CBCharacteristic *c=self.channels[@"CC483F51-9258-427D-A939-630C31F72B05"];
+              return self.pad.state==CBPeripheralStateConnected && c &&
+                  (c.properties&CBCharacteristicPropertyWriteWithoutResponse) &&
+                  [self.pad maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse]>=33;
+          }
+          -(BOOL)sendNativeLow:(uint16_t)low high:(uint16_t)high {
+              if(![self nativeRumbleAvailable]) return NO;
+              uint8_t b[33]; SW2RumblePacket(b,self.rumbleSeq,self.rumbleMode==1?1:3,low,high,(unsigned)self.rumblePercent);
+              if(![self writeBytes:b length:sizeof(b) channel:@"CC483F51-9258-427D-A939-630C31F72B05"]) return NO;
+              self.rumbleSeq=(self.rumbleSeq+1)&15; self.nativePackets++;
+              self.lastNativeSend=NSProcessInfo.processInfo.systemUptime;
+              self.nativeActive=(low||high)&&self.rumblePercent>0;
+              return YES;
+          }
           -(void)stopGameRumble {
+              self.gameLow=0; self.gameHigh=0; self.testUntil=0;
+              if(self.nativeActive) [self sendNativeLow:0 high:0];
               if(self.gameSampleActive && [self sendSample:0]) self.gameSampleActive=NO;
           }
           -(void)toggleGameRumble:(UISwitch *)sender {
@@ -282,15 +340,37 @@ jobs:
               [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2GameRumble"];
               if(!sender.on) [self stopGameRumble];
           }
+          -(void)rumbleTick {
+              if(!self.running) return;
+              NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+              BOOL ready=self.arrived && self.lastReport && -[self.lastReport timeIntervalSinceNow]<.35 &&
+                  UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+              BOOL test=ready && self.overlay && self.testUntil>now;
+              if(!test && (self.testUntil || !ready || self.overlay || !self.gameRumbleEnabled ||
+                  !self.lastGameEvent || -[self.lastGameEvent timeIntervalSinceNow]>1.1)) {
+                  if(self.nativeActive || self.gameLow || self.gameHigh || self.testUntil) [self stopGameRumble];
+                  return;
+              }
+              uint16_t low=test?(now-self.testStart<.5?65535:0):self.gameLow;
+              uint16_t high=test?(now-self.testStart<.5?0:65535):self.gameHigh;
+              if(self.rumbleMode==2 || ![self nativeRumbleAvailable] || !self.rumblePercent || !(low||high)) {
+                  if(self.nativeActive) [self sendNativeLow:0 high:0];
+                  return;
+              }
+              NSTimeInterval interval=self.rumbleMode==1?.004:.010;
+              if(now-self.lastNativeSend>=interval) [self sendNativeLow:low high:high];
+          }
           -(void)gameRumbleLow:(uint16_t)low high:(uint16_t)high {
               if(!self.running || !self.arrived) return;
               self.rumbleEvents++;
-              if(!self.gameRumbleEnabled || self.overlay || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) { [self stopGameRumble]; return; }
+              if(self.overlay) return; // manual test is independent of host events
+              if(!self.gameRumbleEnabled || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) { [self stopGameRumble]; return; }
               self.lastGameEvent=[NSDate date];
-              int strength=MAX(low,high);
-              if(strength<1024) { [self stopGameRumble]; return; }
-              // Approximate Xbox motor strength with short, documented built-in controller samples.
-              // Avoid sound-producing patterns and repeated writes while the motor request is unchanged.
+              if(!self.rumblePercent || MAX(low,high)<1024) { [self stopGameRumble]; return; }
+              if(self.rumbleMode!=2 && [self nativeRumbleAvailable]) {
+                  self.gameLow=low; self.gameHigh=high; [self rumbleTick]; return;
+              }
+              int strength=MIN(65535,(int)MAX(low,high)*(int)self.rumblePercent/100);
               uint8_t sample=strength<16000?3:(strength<45000?5:1);
               NSTimeInterval elapsed=self.lastGameSample?-[self.lastGameSample timeIntervalSinceNow]:100;
               if(elapsed<0.22 || (self.gameSampleActive && sample==self.lastSampleID && elapsed<0.9)) return;
@@ -299,10 +379,26 @@ jobs:
                   self.gameSampleActive=YES; self.lastSampleID=sample; self.lastGameSample=[NSDate date]; self.rumbleSamples++;
               }
           }
+          -(void)updateRumbleUI {
+              NSArray *modes=@[@"HD · 3 Samples",@"HD · Kompatibilitätsmodus",@"Presets (v5)"];
+              [self.rumbleModeButton setTitle:modes[self.rumbleMode] forState:UIControlStateNormal];
+              self.rumbleStrengthLabel.text=[NSString stringWithFormat:@"Vibrationsstärke · %ld %%",(long)self.rumblePercent];
+          }
+          -(void)changeRumbleStrength:(UISlider *)slider {
+              self.rumblePercent=(NSInteger)lroundf(slider.value);
+              [NSUserDefaults.standardUserDefaults setInteger:self.rumblePercent forKey:@"CLSW2RumblePercent"];
+              if(!self.rumblePercent) { [self stopGameRumble]; if(self.rumbleBusy) { [self sendSample:0]; self.rumbleBusy=NO; } }
+              [self updateRumbleUI];
+          }
           -(void)overlayRumble {
               [self stopGameRumble];
-              if(!self.reports || self.rumbleBusy) { [self note:@"Vibration: erst Controller verbinden"]; return; }
-              if([self sendSample:3]) { self.rumbleBusy=YES; NSUInteger g=self.generation;
+              if(!self.arrived || !self.lastReport || -[self.lastReport timeIntervalSinceNow]>.35 || self.rumbleBusy) { [self note:@"Vibration: erst Controller verbinden"]; return; }
+              if(!self.rumblePercent) { [self note:@"Vibration: Stärke ist 0"]; return; }
+              if(self.rumbleMode!=2 && [self nativeRumbleAvailable]) {
+                  self.testStart=NSProcessInfo.processInfo.systemUptime; self.testUntil=self.testStart+1.0; [self rumbleTick];
+                  [self note:@"HD-Test: links, dann rechts"]; return;
+              }
+              if([self sendSample:self.rumblePercent<70?3:5]) { self.rumbleBusy=YES; self.rumbleSamples++; NSUInteger g=self.generation;
                   __weak CLSwitch2Stream *weakSelf=self;
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                       CLSwitch2Stream *s=weakSelf; if(s.generation==g && s.rumbleBusy) { [s sendSample:0]; s.rumbleBusy=NO; }
@@ -540,6 +636,26 @@ jobs:
               [self.gameRumbleSwitch addTarget:self action:@selector(toggleGameRumble:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:@"Spiel-Vibration (experimentell)" control:self.gameRumbleSwitch]];
               self.gameRumbleLabel=[self overlayLabel:@"" size:13 strong:NO]; [stack addArrangedSubview:self.gameRumbleLabel];
+              self.rumbleModeButton=[self overlayButton:@"" action:NULL];
+              if(@available(iOS 14.0,*)) {
+                  __weak CLSwitch2Stream *weakRumble=self;
+                  NSMutableArray *options=[NSMutableArray array];
+                  NSArray *names=@[@"HD · 3 Samples",@"HD · Kompatibilitätsmodus",@"Presets (v5)"];
+                  for(NSInteger i=0;i<3;i++) {
+                      [options addObject:[UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *a){
+                          CLSwitch2Stream *ss=weakRumble; if(!ss) return;
+                          [ss stopGameRumble]; if(ss.rumbleBusy) { [ss sendSample:0]; ss.rumbleBusy=NO; }
+                          ss.rumbleMode=i; [NSUserDefaults.standardUserDefaults setInteger:i forKey:@"CLSW2RumbleMode"]; [ss updateRumbleUI];
+                      }]];
+                  }
+                  self.rumbleModeButton.menu=[UIMenu menuWithTitle:@"Vibrationsmodus (experimentell)" children:options];
+                  self.rumbleModeButton.showsMenuAsPrimaryAction=YES;
+              }
+              [stack addArrangedSubview:self.rumbleModeButton];
+              self.rumbleStrengthLabel=[self overlayLabel:@"" size:15 strong:YES]; [stack addArrangedSubview:self.rumbleStrengthLabel];
+              UISlider *rumble=[UISlider new]; rumble.minimumValue=0; rumble.maximumValue=150; rumble.value=self.rumblePercent;
+              [rumble addTarget:self action:@selector(changeRumbleStrength:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:rumble];
+              [self updateRumbleUI];
               [stack addArrangedSubview:[self overlayButton:@"Vibration testen" action:@selector(overlayRumble)]];
               [self buildQuality:stack];
               [stack addArrangedSubview:[self overlayLabel:@"STICKS" size:12 strong:YES]];
@@ -592,6 +708,9 @@ jobs:
               self.quality=[CLQuality() mutableCopy];
               self.gameRumbleEnabled=[defaults objectForKey:@"CLSW2GameRumble"]?[defaults boolForKey:@"CLSW2GameRumble"]:YES;
               self.lastGameEvent=nil; self.lastGameSample=nil; self.rumbleEvents=0; self.rumbleSamples=0;
+              self.nativePackets=0; self.nativeActive=NO; self.rumbleSeq=0; self.lastNativeSend=0; self.gameLow=0; self.gameHigh=0; self.testUntil=0;
+              self.rumbleMode=MAX(0,MIN(2,[defaults integerForKey:@"CLSW2RumbleMode"]));
+              self.rumblePercent=[defaults objectForKey:@"CLSW2RumblePercent"]?MAX(0,MIN(150,[defaults integerForKey:@"CLSW2RumblePercent"])):100;
               self.poorSince=nil; self.adapted=NO; self.networkMessage=nil;
               NSDictionary *initial=@{@"width":@(self.config.width ?: 1920),@"height":@(self.config.height ?: 1080),@"fps":@(self.config.frameRate ?: 60),@"mbps":@(MAX(2,MIN(60,(int)lround(self.config.bitRate/1000.0)))),@"enabled":@NO};
               for(NSString *key in initial) if(!self.quality[key]) self.quality[key]=initial[key];
@@ -607,6 +726,10 @@ jobs:
               self.running=YES;
               self.central=[[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
               __weak CLSwitch2Stream *weakSelf=self;
+              self.rumbleTimer=[NSTimer timerWithTimeInterval:.005 repeats:YES block:^(NSTimer *timer) {
+                  CLSwitch2Stream *s=weakSelf; if(!s || !s.running) { [timer invalidate]; return; } [s rumbleTick];
+              }];
+              [NSRunLoop.mainRunLoop addTimer:self.rumbleTimer forMode:NSRunLoopCommonModes];
               self.watchdog=[NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
                   CLSwitch2Stream *s=weakSelf;
                   if(!s || !s.running) { [timer invalidate]; return; }
@@ -631,7 +754,7 @@ jobs:
               self.generation++; [self closeOverlay]; [self.badge removeFromSuperview]; self.badge=nil;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
               self.running=NO; self.arrived=NO; self.neutralSent=YES; self.calibrated=NO;
-              [self.watchdog invalidate]; self.watchdog=nil;
+              [self.watchdog invalidate]; self.watchdog=nil; [self.rumbleTimer invalidate]; self.rumbleTimer=nil; self.nativeActive=NO;
               [self.central stopScan];
               if (self.pad) [self.central cancelPeripheralConnection:self.pad];
               self.pad.delegate=nil; self.central.delegate=nil;
@@ -673,7 +796,7 @@ jobs:
           -(void)lost:(CBPeripheral *)p {
               if(p!=self.pad) return;
               if(self.arrived) LiSendMultiControllerEvent(0,0,0,0,0,0,0,0,0);
-              self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.gameSampleActive=NO; self.lastGameSample=nil; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
+              self.nativeActive=NO; self.gameLow=0; self.gameHigh=0; self.testUntil=0; self.rumbleSeq=0; self.lastNativeSend=0; self.generation++; self.reports=0; self.attemptTime=nil; self.rumbleBusy=NO; self.gameSampleActive=NO; self.lastGameSample=nil; self.arrived=NO; self.pad.delegate=nil; self.pad=nil; self.calibrated=NO;
               [self scan];
           }
           -(void)centralManager:(CBCentralManager *)c didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
@@ -826,14 +949,26 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="5"
+          info["CFBundleVersion"]="6"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
           cat > decoder_test.c <<'CL_SOURCE_EOF'
           #include "Switch2Decode.h"
           #include <assert.h>
+          static uint64_t unpack(const uint8_t *p) {
+            uint64_t x=0; for(unsigned i=0;i<5;i++) x|=(uint64_t)p[i]<<(8*i); return x;
+          }
           int main(void) {
+           uint8_t b[33]; SW2RumblePacket(b,31,3,65535,0,100);
+           assert(b[0]==0 && b[1]==0x7f && b[17]==0x7f);
+           assert(((unpack(b+2)>>10)&1023)==450 && ((unpack(b+18)>>30)&1023)==0);
+           assert(unpack(b+2)==unpack(b+7) && unpack(b+7)==unpack(b+12));
+           SW2RumblePacket(b,0,1,0,65535,150);
+           assert(b[1]==0x50 && b[17]==0x50 && ((unpack(b+18)>>30)&1023)==650);
+           assert(((unpack(b+23)>>30)&1023)==0 && ((unpack(b+2)>>10)&1023)==0);
+           SW2RumblePacket(b,0,3,65535,65535,0);
+           assert(((unpack(b+2)>>10)&1023)==0 && ((unpack(b+18)>>30)&1023)==0);
            uint8_t data[63]={0}; SW2Input s;
            data[2]=0x21; data[3]=0x28; data[4]=1;
            data[5]=0xbc;data[6]=0x3a;data[7]=0x12;data[9]=0xf0;data[10]=0xff;
@@ -865,7 +1000,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v5
+          name: Moonlight-SW2-v6
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
