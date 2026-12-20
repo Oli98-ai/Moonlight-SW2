@@ -19,9 +19,18 @@ jobs:
           # Replace the upstream iOS app icon with original SW2 art.
           ICONSET="$(find upstream/Limelight/Images.xcassets -type d -name AppIcon.appiconset -print -quit)"
           test -n "$ICONSET"
-          sips -z 1024 1024 -s format png "$GITHUB_WORKSPACE/SW2-AppIcon.png" --out "$ICONSET/SW2-1024.png"
-          cat > "$ICONSET/Contents.json" <<'SW2_ICON_EOF'
-          {"images":[{"filename":"SW2-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}
+          python3 - "$ICONSET" "$GITHUB_WORKSPACE/SW2-AppIcon.png" <<'SW2_ICON_EOF'
+          import json, sys, subprocess
+          from pathlib import Path
+          dest,source=Path(sys.argv[1]),Path(sys.argv[2])
+          images=[]
+          for idiom, sizes in [("iphone",[(20,2),(20,3),(29,2),(29,3),(40,2),(40,3),(60,2),(60,3)]),("ipad",[(20,1),(20,2),(29,1),(29,2),(40,1),(40,2),(76,1),(76,2),(83.5,2)]),("ios-marketing",[(1024,1)])]:
+              for pts,scale in sizes:
+                  pixels=int(pts*scale)
+                  name=f"SW2v9-{idiom}-{pts}@{scale}x.png"
+                  subprocess.run(["sips","-z",str(pixels),str(pixels),"-s","format","png",str(source),"--out",str(dest/name)],check=True,stdout=subprocess.DEVNULL)
+                  images.append({"idiom":idiom,"size":f"{pts}x{pts}","scale":f"{scale}x","filename":name})
+          (dest/"Contents.json").write_text(json.dumps({"images":images,"info":{"author":"xcode","version":1}}))
           SW2_ICON_EOF
           cat > upstream/Limelight/ViewControllers/Switch2Decode.h <<'CL_SOURCE_EOF'
           #pragma once
@@ -138,8 +147,22 @@ jobs:
           #include "Switch2Decode.h"
 
           static NSString *const CLQualityKey=@"CLSW2Quality";
-          static NSDictionary *CLQuality(void) {
-              return [NSUserDefaults.standardUserDefaults dictionaryForKey:CLQualityKey] ?: @{};
+          static NSArray<NSNumber *> *CLNativeIPadSize(void) {
+              CGRect bounds=UIScreen.mainScreen.nativeBounds; int w=(int)lround(MAX(bounds.size.width,bounds.size.height)), h=(int)lround(MIN(bounds.size.width,bounds.size.height));
+              return @[@(MAX(2,w&~1)),@(MAX(2,h&~1))];
+          }
+          NSDictionary *CLQuality(void) {
+              NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+              NSMutableDictionary *q=[[d dictionaryForKey:CLQualityKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+              if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && ![d boolForKey:@"CLSW2V9NativeDefault"]) {
+                  NSArray *native=CLNativeIPadSize(); q[@"width"]=native[0]; q[@"height"]=native[1]; q[@"fps"]=@60; q[@"mbps"]=@35; q[@"enabled"]=@YES; q[@"optimize"]=@YES;
+                  [d setObject:q forKey:CLQualityKey]; [d setBool:YES forKey:@"CLSW2V9NativeDefault"];
+              }
+              return q;
+          }
+          static NSArray *CLResolutions(void) {
+              NSMutableArray *res=[NSMutableArray arrayWithArray:@[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]]];
+              NSArray *native=CLNativeIPadSize(); [res removeObject:native]; [res insertObject:native atIndex:0]; return res;
           }
           static void CLApplyQuality(StreamConfiguration *config) {
               NSDictionary *q=CLQuality();
@@ -561,7 +584,7 @@ jobs:
           -(void)qualityLow { [self setQualityHeight:720 width:1280 fps:30 mbps:4]; }
           -(void)qualityMid { [self setQualityHeight:1080 width:1920 fps:60 mbps:12]; }
           -(void)qualityHigh { [self setQualityHeight:1440 width:2560 fps:60 mbps:30]; }
-          -(void)qualityIPad { [self setQualityHeight:2048 width:2732 fps:60 mbps:35]; }
+          -(void)qualityIPad { NSArray *native=CLNativeIPadSize(); [self setQualityHeight:[native[1] intValue] width:[native[0] intValue] fps:60 mbps:35]; }
           // A one-shot, in-memory request consumed by MainFrame after popping.
           BOOL CLSW2ReconnectRequested=NO;
           -(void)leaveForQuality {
@@ -572,6 +595,10 @@ jobs:
               CLSW2ReconnectRequested=NO; if(self.leaveStream) self.leaveStream();
           }
           -(void)qualityMax { [self setQualityHeight:2160 width:3840 fps:60 mbps:50]; }
+          -(void)changeTouchButtons:(UISwitch *)sender {
+              [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2TouchButtons"];
+              [NSNotificationCenter.defaultCenter postNotificationName:@"CLSW2TouchButtonsChanged" object:nil];
+          }
           -(void)changeBadge:(UISwitch *)sender {
               [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"CLSW2HideBadge"]; self.badge.alpha=sender.on?.18:1;
           }
@@ -595,8 +622,8 @@ jobs:
               __weak CLSwitch2Stream *weakSelf=self;
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *res=[NSMutableArray array], *fps=[NSMutableArray array];
-                  for(NSArray *pair in @[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]]) {
-                      NSString *title=[NSString stringWithFormat:@"%@ × %@",pair[0],pair[1]];
+                  for(NSArray *pair in CLResolutions()) {
+                      NSString *title=[NSString stringWithFormat:@"%@%@ × %@",[pair isEqual:CLNativeIPadSize()]?@"iPad nativ · ":@"",pair[0],pair[1]];
                       [res addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"width"]=pair[0]; ss.quality[@"height"]=pair[1]; ss.quality[@"enabled"]=@YES; [ss saveQuality]; }]];
                   }
                   for(NSNumber *n in @[@30,@60,@120]) {
@@ -882,7 +909,7 @@ jobs:
               if([self cycleGyro:b direction:delta]) return;
               NSArray *choices=nil; NSString *key=nil; id old=nil;
               if(b==self.resolutionButton) {
-                  choices=@[@[@854,@480],@[@960,@540],@[@1280,@720],@[@1920,@1080],@[@2560,@1440],@[@3840,@2160],@[@1024,@768],@[@1280,@960],@[@1440,@1080],@[@1600,@1200],@[@2048,@1536],@[@2732,@2048]];
+                  choices=CLResolutions();
                   old=@[self.quality[@"width"] ?: @1920,self.quality[@"height"] ?: @1080];
               } else if(b==self.fpsButton) { choices=@[@30,@60,@120]; key=@"fps"; old=self.quality[key]; }
               else if(b==self.codecButton) { choices=@[@"auto",@"hevc",@"h264"]; key=@"codec"; old=self.quality[key] ?: @"auto"; }
@@ -907,7 +934,7 @@ jobs:
               if(!pressed || self.host.presentedViewController) return;
               if(pressed&A_FLAG) { [self closeOverlay]; return; } // physical Nintendo B
               if(pressed&(LB_FLAG|RB_FLAG)) {
-                  NSInteger idx=(self.tabs.selectedSegmentIndex+((pressed&RB_FLAG)?1:-1)+4)%4;
+                  NSInteger count=(NSInteger)self.tabPages.count; if(!count) return; NSInteger idx=(self.tabs.selectedSegmentIndex+((pressed&RB_FLAG)?1:-1)+count)%count;
                   self.tabs.selectedSegmentIndex=idx; [self tabChanged:self.tabs]; return;
               }
               NSArray<UIControl *> *list=[self activeControls]; if(!list.count) return;
@@ -951,12 +978,13 @@ jobs:
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2" size:25 strong:YES];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V9" size:21 strong:YES];
               UIButton *close=[self overlayButton:@"Fertig" action:@selector(closeOverlay)];
-              UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
+              UIButton *back=[self overlayButton:@"Stream-Menü" action:@selector(leaveLibrary)];
+              UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,back,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
               [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
               header.translatesAutoresizingMaskIntoConstraints=NO; [panel addSubview:header];
-              self.tabs=[[UISegmentedControl alloc] initWithItems:@[@"Übersicht",@"Controller",@"Stream",@"Diagnose"]];
+              self.tabs=[[UISegmentedControl alloc] initWithItems:@[@"Übersicht",@"Controller",@"Gyro",@"Stream",@"Diagnose"]];
               self.tabs.selectedSegmentIndex=0;
               self.tabs.selectedSegmentTintColor=[UIColor colorWithRed:.19 green:.42 blue:.76 alpha:1];
               [self.tabs setTitleTextAttributes:@{NSForegroundColorAttributeName:UIColor.whiteColor,NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
@@ -973,19 +1001,21 @@ jobs:
                 [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
                 [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
                 [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];
-              UIStackView *overview=[self newPage], *controller=[self newPage], *quality=[self newPage], *diagnose=[self newPage];
-              self.tabPages=@[overview,controller,quality,diagnose]; for(UIStackView *page in self.tabPages) [stack addArrangedSubview:page];
+              UIStackView *overview=[self newPage], *controller=[self newPage], *gyro=[self newPage], *quality=[self newPage], *diagnose=[self newPage];
+              self.tabPages=@[overview,controller,gyro,quality,diagnose]; for(UIStackView *page in self.tabPages) [stack addArrangedSubview:page];
               [overview addArrangedSubview:[self overlayLabel:self.config.appName ?: @"Aktiver Stream" size:26 strong:YES]];
               self.summaryStatus=[self overlayLabel:@"" size:15 strong:YES]; [overview addArrangedSubview:self.summaryStatus];
               self.summaryConfig=[self overlayLabel:@"" size:17 strong:YES]; [overview addArrangedSubview:self.summaryConfig];
               [self buildStats:overview];
               UIButton *resume=[self overlayButton:@"▶  Weiterspielen" action:@selector(closeOverlay)]; resume.backgroundColor=[UIColor colorWithRed:.20 green:.43 blue:.76 alpha:1];
               [overview addArrangedSubview:resume];
-              [overview addArrangedSubview:[self overlayButton:@"Zur Spielebibliothek (Stream trennen)" action:@selector(leaveLibrary)]];
+              [overview addArrangedSubview:[self overlayButton:@"Zurück zum Stream-Menü (Stream trennen)" action:@selector(leaveLibrary)]];
               [overview addArrangedSubview:[self overlayLabel:@"Overlay-Hintergrund" size:13 strong:YES]];
               UISlider *shadeSlider=[UISlider new]; shadeSlider.minimumValue=.15; shadeSlider.maximumValue=.85; shadeSlider.value=alpha; [shadeSlider addTarget:self action:@selector(changeShade:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:shadeSlider];
               UISwitch *quiet=[UISwitch new]; quiet.on=[defaults boolForKey:@"CLSW2HideBadge"]; [quiet addTarget:self action:@selector(changeBadge:) forControlEvents:UIControlEventValueChanged];
               [overview addArrangedSubview:[self switchRow:@"Statusanzeige abblenden" control:quiet]];
+              UISwitch *touchButtons=[UISwitch new]; touchButtons.on=[defaults objectForKey:@"CLSW2TouchButtons"]?[defaults boolForKey:@"CLSW2TouchButtons"]:YES;
+              [touchButtons addTarget:self action:@selector(changeTouchButtons:) forControlEvents:UIControlEventValueChanged]; [overview addArrangedSubview:[self switchRow:@"Bildschirmtasten anzeigen" control:touchButtons]];
               [overview addArrangedSubview:[self overlayLabel:@"GL + GR: Menü · L/R: Reiter · Steuerkreuz: Auswahl · A: Bestätigen · B: Zurück" size:12 strong:NO]];
               stack=controller;
               [stack addArrangedSubview:[self overlayLabel:@"SWITCH 2 PRO CONTROLLER" size:12 strong:YES]];
@@ -1026,7 +1056,7 @@ jobs:
               UISlider *gain=[UISlider new]; gain.minimumValue=.5; gain.maximumValue=1.5; gain.value=self.gain; [gain addTarget:self action:@selector(changeGain:) forControlEvents:UIControlEventValueChanged]; [stack addArrangedSubview:gain];
               [stack addArrangedSubview:[self overlayButton:@"Standardwerte" action:@selector(overlayDefaults)]];
               [self buildMapping:stack];
-              [self buildGyro:stack];
+              [self buildGyro:gyro];
               stack=diagnose;
               [stack addArrangedSubview:[self overlayLabel:@"DIAGNOSE" size:12 strong:YES]];
               self.overlayLog=[self overlayLabel:@"" size:12 strong:NO]; self.overlayLog.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; [stack addArrangedSubview:self.overlayLog];
@@ -1355,15 +1385,36 @@ jobs:
           touch,n=re.subn(pattern,r"#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\n\1\n#endif",touch,count=1,flags=re.S)
           if "UIHingeInteraction" in touch and n!=1:
               raise SystemExit("Cannot guard hinge interaction")
+          hook=r"(onScreenControls\s*=\s*\[\[OnScreenControls alloc\] initWithView:self controllerSup:controllerSupport streamConfig:streamConfig\];)"
+          touch,n=re.subn(hook,r'\1\n    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(clSW2TouchButtonsChanged:) name:@"CLSW2TouchButtonsChanged" object:nil];',touch,count=1)
+          if n!=1: raise SystemExit("Missing touch controls initialization")
+          # Reapply explicit preference after Moonlight chooses its normal level.
+          touch,n=re.subn(r"(\[onScreenControls setLevel:level\];\s*\})",r'\1\n    [self clSW2TouchButtonsChanged:nil];',touch,count=1)
+          if n!=1: raise SystemExit("Missing touch control level setup")
+          touch=touch.replace('@implementation StreamView {','@implementation StreamView {',1)
+          end=touch.rfind('@end')
+          assert end>0
+          touch=touch[:end]+"""
+          #if !TARGET_OS_TV
+          - (void)clSW2TouchButtonsChanged:(NSNotification *)notification {
+              NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+              if(![d objectForKey:@"CLSW2TouchButtons"] || !onScreenControls) return;
+              TemporarySettings *settings=[[[DataManager alloc] init] getSettings];
+              [onScreenControls setLevel:([d boolForKey:@"CLSW2TouchButtons"] && !settings.absoluteTouchMode)?OnScreenControlsLevelFull:OnScreenControlsLevelOff];
+          }
+          #endif
+          """+touch[end:]
           stream.write_text(touch)
           osc=root/"Limelight/Input/OnScreenControls.m"
           layout=osc.read_text()
           layout,n=re.subn(r"#if !TARGET_OS_TV(\s+if \(@available\(iOS 27\.1, \*\)\) \{\s+for \(UIViewReservedRegion)",r"#if !TARGET_OS_TV && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100\1",layout,count=1)
           if "UIViewReservedRegion" in layout and n!=1:
               raise SystemExit("Cannot guard reserved display regions")
+          layout,n=re.subn(r"(-\s*\(void\)\s*setLevel:\s*\(OnScreenControlsLevel\)\s*level\s*\{)",r'\1\n    if ([NSUserDefaults.standardUserDefaults objectForKey:@"CLSW2TouchButtons"] && ![NSUserDefaults.standardUserDefaults boolForKey:@"CLSW2TouchButtons"]) level=OnScreenControlsLevelOff;',layout,count=1)
+          if n!=1: raise SystemExit("Missing on-screen control level setter")
           osc.write_text(layout)
-          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=@"SYNC halten";\nstatic BOOL CLSW2ControllerFocus=NO;\n'
-          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLSW2MenuStatus ?: @"SYNC halten";\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:@"SW2 · %@  |  A: Öffnen · B: Hosts",status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    NSArray *profiles=@[\n       @[@"Sparsam · 720p / 30 · 4 Mbit/s",@1280,@720,@30,@4],\n       @[@"Ausgewogen · 1080p / 60 · 12 Mbit/s",@1920,@1080,@60,@12],\n       @[@"Heimnetz · 1440p / 60 · 30 Mbit/s",@2560,@1440,@60,@30],\n       @[@"iPad Pro 12,9″ · 2732 × 2048 / 60 · 35 Mbit/s",@2732,@2048,@60,@35],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=[defaults dictionaryForKey:@"CLSW2Quality"] ?: @{};\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:@"Moonlight-Standard" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:@"Qualität" style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:@"Profil für nächsten Stream" children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201) [items addObject:item];\n    [items addObject:quality]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
+          MAIN_DECL='\n#import <UIKit/UIKit.h>\n#include <stdint.h>\nextern void CLSW2StartMenu(UIViewController *, void (^)(uint32_t), void (^)(NSString *));\nextern void CLSW2StopMenu(void);\nextern BOOL CLSW2ReconnectRequested;\nextern NSDictionary *CLQuality(void);\nstatic NSInteger CLSW2SelectedIndex=-1;\nstatic NSString *CLSW2MenuStatus=@"SYNC halten";\nstatic BOOL CLSW2ControllerFocus=NO;\n'
+          MAIN_METHODS='\n#if !TARGET_OS_TV\n- (void)clSW2MenuPrompt {\n    NSString *status=CLSW2MenuStatus ?: @"SYNC halten";\n    if(CLSW2ControllerFocus && hostScrollView.superview) {\n        NSArray *hosts;\n        @synchronized(hostList) { hosts=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; }\n        if(CLSW2SelectedIndex>=0 && CLSW2SelectedIndex<(NSInteger)hosts.count) {\n            TemporaryHost *h=hosts[CLSW2SelectedIndex];\n            status=[NSString stringWithFormat:@"%@ · %@",status,h.name];\n        }\n    }\n    self.navigationItem.prompt=[NSString stringWithFormat:@"SW2 V9 · %@  |  A: Öffnen · B: Hosts",status];\n}\n- (void)clSW2ApplyMenuTheme {\n    UIColor *bg=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];\n    self.view.backgroundColor=bg; self.collectionView.backgroundColor=bg;\n    self.navigationController.view.backgroundColor=bg;\n    hostScrollView.backgroundColor=bg;\n    self.collectionView.tintColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1];\n    UICollectionViewFlowLayout *layout=(UICollectionViewFlowLayout *)self.collectionView.collectionViewLayout;\n    if([layout isKindOfClass:UICollectionViewFlowLayout.class]) {\n        if(layout.minimumInteritemSpacing!=18) layout.minimumInteritemSpacing=18;\n        if(layout.minimumLineSpacing!=22) layout.minimumLineSpacing=22;\n        UIEdgeInsets inset=UIEdgeInsetsMake(20,24,24,24);\n        if(!UIEdgeInsetsEqualToEdgeInsets(layout.sectionInset,inset)) layout.sectionInset=inset;\n        if(UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad && !CGSizeEqualToSize(layout.itemSize,CGSizeMake(185,247))) layout.itemSize=CGSizeMake(185,247);\n    }\n}\n- (void)clSW2InstallQuality {\n    CGRect b=UIScreen.mainScreen.nativeBounds; NSNumber *w=@((int)MAX(b.size.width,b.size.height)), *h=@((int)MIN(b.size.width,b.size.height));\n    NSArray *profiles=@[\n       @[[NSString stringWithFormat:@"iPad nativ · %@ × %@ / 60 · 35 Mbit/s",w,h],w,h,@60,@35],\n       @[@"Sparsam · 720p / 30 · 4 Mbit/s",@1280,@720,@30,@4],\n       @[@"Ausgewogen · 1080p / 60 · 12 Mbit/s",@1920,@1080,@60,@12],\n       @[@"Heimnetz · 1440p / 60 · 30 Mbit/s",@2560,@1440,@60,@30],\n       @[@"4K · 2160p / 60 · 50 Mbit/s",@3840,@2160,@60,@50]];\n    NSMutableArray *actions=[NSMutableArray array];\n    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;\n    NSDictionary *saved=CLQuality();\n    __weak MainFrameViewController *weakSelf=self;\n    [actions addObject:[UIAction actionWithTitle:@"Moonlight-Standard" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){\n        NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n        q[@"enabled"]=@NO; [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n    }]];\n    for(NSArray *profile in profiles) {\n        BOOL active=[saved[@"enabled"] boolValue] && [saved[@"width"] isEqual:profile[1]] && [saved[@"height"] isEqual:profile[2]] && [saved[@"fps"] isEqual:profile[3]] && [saved[@"mbps"] isEqual:profile[4]];\n        NSString *title=active?[NSString stringWithFormat:@"✓ %@",profile[0]]:profile[0];\n        [actions addObject:[UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){\n            NSMutableDictionary *q=[[defaults dictionaryForKey:@"CLSW2Quality"] mutableCopy] ?: [NSMutableDictionary dictionary];\n            q[@"enabled"]=@YES; q[@"width"]=profile[1]; q[@"height"]=profile[2]; q[@"fps"]=profile[3]; q[@"mbps"]=profile[4];\n            [defaults setObject:q forKey:@"CLSW2Quality"]; [weakSelf clSW2InstallQuality];\n        }]];\n    }\n    NSString *current=[saved[@"enabled"] boolValue]?[NSString stringWithFormat:@"%@ × %@",saved[@"width"],saved[@"height"]]:@"Qualität";\n    UIBarButtonItem *quality=[[UIBarButtonItem alloc] initWithTitle:current style:UIBarButtonItemStylePlain target:nil action:nil]; quality.menu=[UIMenu menuWithTitle:@"Profil für nächsten Stream" children:actions];\n    quality.tag=78201; quality.tintColor=[UIColor colorWithRed:.58 green:.77 blue:1 alpha:1];\n    NSMutableArray *items=[NSMutableArray array];\n    for(UIBarButtonItem *item in self.navigationItem.rightBarButtonItems ?: @[]) if(item.tag!=78201) [items addObject:item];\n    [items addObject:quality]; self.navigationItem.rightBarButtonItems=items;\n}\n- (void)clSW2RefreshTileFocus {\n    for(UICollectionViewCell *cell in self.collectionView.visibleCells) {\n        NSIndexPath *index=[self.collectionView indexPathForCell:cell];\n        cell.layer.borderWidth=(CLSW2ControllerFocus && index.row==CLSW2SelectedIndex)?3:0;\n        cell.layer.borderColor=[UIColor colorWithRed:.40 green:.67 blue:1 alpha:1].CGColor;\n        cell.layer.cornerRadius=16;\n    }\n}\n- (void)clSW2HandleInput:(uint32_t)pressed {\n    if(self.navigationController.topViewController!=self || self.presentedViewController || currentPosition!=FrontViewPositionLeft) return;\n    if(pressed & A_FLAG) {\n        CLSW2SelectedIndex=-1; CLSW2ControllerFocus=NO; [self showHostSelectionView]; [self clSW2MenuPrompt]; return;\n    }\n    BOOL hostsVisible=hostScrollView.superview!=nil;\n    NSArray *items;\n    if(hostsVisible) { @synchronized(hostList) { items=[[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)]; } }\n    else items=_sortedAppList;\n    if(!items.count || !(pressed&(B_FLAG|UP_FLAG|DOWN_FLAG|LEFT_FLAG|RIGHT_FLAG))) return;\n    if(!CLSW2ControllerFocus || CLSW2SelectedIndex<0) { CLSW2ControllerFocus=YES; CLSW2SelectedIndex=0; }\n    else if(pressed&B_FLAG) {\n        NSInteger index=MIN(CLSW2SelectedIndex,(NSInteger)items.count-1);\n        CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n        if(hostsVisible) [self hostClicked:items[index] view:nil];\n        else { TemporaryApp *app=items[index]; TemporaryApp *running=[self findRunningApp:app.host]; if(!running || [running.id isEqualToString:app.id]) { [self prepareToStreamApp:app]; [self performSegueWithIdentifier:@"createStreamFrame" sender:nil]; } else [self appClicked:app view:nil]; }\n        [self clSW2RefreshTileFocus]; [self clSW2MenuPrompt]; return;\n    } else {\n        NSInteger cols=hostsVisible?1:MAX(1,(NSInteger)(self.collectionView.bounds.size.width/203));\n        NSInteger step=(pressed&RIGHT_FLAG)?1:(pressed&LEFT_FLAG)?-1:(pressed&DOWN_FLAG)?cols:(pressed&UP_FLAG)?-cols:0;\n        CLSW2SelectedIndex=MAX(0,MIN((NSInteger)items.count-1,CLSW2SelectedIndex+step));\n    }\n    if(!hostsVisible && CLSW2SelectedIndex<[self.collectionView numberOfItemsInSection:0]) {\n        NSIndexPath *ip=[NSIndexPath indexPathForItem:CLSW2SelectedIndex inSection:0];\n        [self.collectionView scrollToItemAtIndexPath:ip atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:NO];\n        [self.collectionView layoutIfNeeded]; [self clSW2RefreshTileFocus];\n    }\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ActivateMenu {\n    [self clSW2InstallQuality]; CLSW2ControllerFocus=NO; CLSW2SelectedIndex=-1;\n    __weak MainFrameViewController *weakSelf=self;\n    CLSW2StartMenu(self, ^(uint32_t pressed){ [weakSelf clSW2HandleInput:pressed]; }, ^(NSString *status){\n        CLSW2MenuStatus=[status copy]; [weakSelf clSW2MenuPrompt];\n    });\n    [self clSW2MenuPrompt];\n}\n- (void)clSW2ResumeIfRequested {\n    if(!CLSW2ReconnectRequested) return;\n    CLSW2ReconnectRequested=NO;\n    NSString *appID=[_streamConfig.appID copy], *address=[_streamConfig.host copy];\n    if(!appID.length || !address.length) return;\n    __weak MainFrameViewController *weakSelf=self;\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{\n        MainFrameViewController *strongSelf=weakSelf;\n        if(!strongSelf || strongSelf.navigationController.topViewController!=strongSelf || strongSelf.presentedViewController || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;\n        TemporaryHost *host=strongSelf->_selectedHost;\n        if(!host || ![host.activeAddress isEqualToString:address]) return;\n        TemporaryApp *running=[strongSelf findRunningApp:host];\n        if(!running || ![running.id isEqualToString:appID]) return;\n        [strongSelf prepareToStreamApp:running]; [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];\n    });\n}\n#endif\n'
 
           main=root/"Limelight/ViewControllers/MainFrameViewController.m"
           m=main.read_text()
@@ -1391,7 +1442,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="8"
+          info["CFBundleVersion"]="9"
+          info["CFBundleShortVersionString"]="9.0"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -1441,6 +1493,25 @@ jobs:
           mkdir -p release/Payload
           APP="$(find "$RUNNER_TEMP/clbuild/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" -type d -print -quit)"
           test -n "$APP"
+          python3 - "$APP" "$GITHUB_WORKSPACE/SW2-AppIcon.png" <<'SW2_HOME_EOF'
+          import sys, plistlib, subprocess
+          from pathlib import Path
+          app,source=Path(sys.argv[1]),Path(sys.argv[2]); info=app/"Info.plist"
+          p=plistlib.loads(info.read_bytes())
+          phone=[("SW2Home60x60",2,120),("SW2Home60x60",3,180)]
+          ipad=[("SW2Home76x76",1,76),("SW2Home76x76",2,152),("SW2Home83.5x83.5",2,167)]
+          for name,scale,pixels in phone+ipad:
+              file=name+ (f"@{scale}x" if scale>1 else "")+".png"
+              subprocess.run(["sips","-z",str(pixels),str(pixels),"-s","format","png",str(source),"--out",str(app/file)],check=True,stdout=subprocess.DEVNULL)
+              assert (app/file).stat().st_size>100
+          for key, entries in [("CFBundleIcons",phone),("CFBundleIcons~ipad",ipad)]:
+              icons=p.setdefault(key,{})
+              primary=icons.setdefault("CFBundlePrimaryIcon",{})
+              primary["CFBundleIconFiles"]=list(dict.fromkeys(name for name,_,_ in entries))
+              primary["CFBundleIconName"]="AppIcon"; primary["UIPrerenderedIcon"]=True
+              print(key,primary)
+          info.write_bytes(plistlib.dumps(p,sort_keys=False))
+          SW2_HOME_EOF
           /usr/libexec/PlistBuddy -c "Print :NSBluetoothAlwaysUsageDescription" "$APP/Info.plist"
           ditto "$APP" "release/Payload/Moonlight SW2.app"
           (cd release && zip -q -r "../Moonlight_SW2_unsigned.ipa" Payload)
@@ -1450,7 +1521,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v8
+          name: Moonlight-SW2-v9
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
