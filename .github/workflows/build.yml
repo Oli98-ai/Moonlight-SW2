@@ -641,7 +641,7 @@ jobs:
               if(self.gyroEnabled && common) {
                   [self.pad setNotifyValue:YES forCharacteristic:common];
                   const uint8_t mask1[]={0x0c,0x91,1,2,0,4,0,0,0x27,0,0,0};
-                  const uint8_t mask2[]={0x0c,0x91,1,4,0,4,0,0,0x27,0,0,0};
+                  static const uint8_t mask2[]={0x0c,0x91,1,4,0,4,0,0,0x27,0,0,0};
                   [self writeBytes:mask1 length:sizeof(mask1) channel:@"649D4AC9-8EB7-4E6C-AF44-1EA54FE5F005"];
                   NSUInteger g=self.generation; __weak CLSwitch2Stream *weakSelf=self;
                   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -725,8 +725,7 @@ jobs:
           -(void)refreshGyro {
               BOOL fresh=self.gyroLast>0 && NSProcessInfo.processInfo.systemUptime-self.gyroLast<.5;
               NSString *status=!self.gyroEnabled?@"Aus":(!fresh?@"Warte auf 0x05-Sensordaten":(self.gyroCalibrating?@"Still halten – Kalibrierung…":(self.gyroCalibrated?@"Bereit":@"Sensordaten vorhanden · bitte kalibrieren")));
-              self.gyroStatus.text=[NSString stringWithFormat:@"%@ · %lu IMU-Samples
-          X %+.1f  Y %+.1f  Z %+.1f °/s",status,(unsigned long)self.gyroPackets,(unsigned long)self.gyroCommonReports,self.gyroRawX,self.gyroRawY,self.gyroRawZ];
+              self.gyroStatus.text=[NSString stringWithFormat:@"%@ · %lu IMU-Samples · %lu 0x05\nX %+.1f  Y %+.1f  Z %+.1f °/s",status,(unsigned long)self.gyroPackets,(unsigned long)self.gyroCommonReports,self.gyroRawX,self.gyroRawY,self.gyroRawZ];
               self.gyroSettingsLabel.text=[NSString stringWithFormat:@"X %.2f× · Y %.2f× · Glättung %.0f %% · Totzone %.1f°/s",self.gyroGainX,self.gyroGainY,self.gyroSmooth*100,self.gyroDead];
               [self.gyroModeButton setTitle:[@"Aktivierung: " stringByAppendingString:@[@"Halten",@"Umschalten",@"Immer an"][self.gyroMode]] forState:UIControlStateNormal];
               [self.gyroOutputButton setTitle:self.gyroOutput?@"Ausgabe: Analogstick":@"Ausgabe: Maus" forState:UIControlStateNormal];
