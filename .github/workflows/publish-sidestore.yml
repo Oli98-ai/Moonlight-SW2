@@ -1,0 +1,100 @@
+name: Publish approved Moonlight SW2 to SideStore
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main-branch build run ID
+        required: true
+        default: '50644642164'
+      version:
+        description: Approved app version (must match IPA)
+        required: true
+        default: '13.0'
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: sidestore-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Validate approved run and prepare source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+          jq -e '.conclusion == "success" and .head_branch == "main" and .event == "workflow_dispatch" and (.path == ".github/workflows/build.yml" or .path == ".github/workflows/build-v14.yml")' run.json
+          SHA=$(jq -er .head_sha run.json)
+          gh run download "$RUN_ID" --repo "$GH_REPO" --pattern 'Moonlight-SW2-v*' --dir artifacts
+          mkdir -p publish
+          python3 - <<'PY'
+          import os, pathlib, plistlib, zipfile, re, json, shutil, datetime, hashlib
+          root=pathlib.Path('artifacts'); out=pathlib.Path('publish')
+          files=list(root.rglob('Moonlight_SW2_unsigned.ipa'))
+          assert len(files)==1, 'Expected exactly one IPA'
+          ipa=files[0]; version=os.environ['VERSION']; repo=os.environ['GH_REPO']
+          run=json.load(open('run.json')); sha=run['head_sha']; build_date=run['updated_at']
+          with zipfile.ZipFile(ipa) as z:
+              assert z.testzip() is None
+              names=[x for x in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist',x)]
+              assert len(names)==1
+              info=plistlib.loads(z.read(names[0]))
+          assert info['CFBundleIdentifier']=='com.controllerlab.moonlight.sw2'
+          assert info['CFBundleShortVersionString']==version
+          tag='sw2-v'+version
+          filename='Moonlight-SW2-'+version+'.ipa'
+          shutil.copyfile(ipa,out/filename)
+          for name in ('moonlight-changes.patch','upstream-revision.txt','Switch2Decode.h','Switch2Streaming.inc'):
+              matches=list(root.rglob(name)); assert len(matches)==1, name
+              shutil.copyfile(matches[0],out/name)
+          icon=f'https://raw.githubusercontent.com/{repo}/{sha}/SW2-AppIcon.png'
+          base=f'https://github.com/{repo}/releases/download/{tag}'
+          entry={'version':version,'date':build_date,'size':ipa.stat().st_size,'downloadURL':f'{base}/{filename}','localizedDescription':f'Approved Moonlight SW2 build {version}.','minOSVersion':info.get('MinimumOSVersion','15.0')}
+          app={'name':'Moonlight SW2','bundleIdentifier':info['CFBundleIdentifier'],'developerName':'Oli98-ai','localizedDescription':'Moonlight streaming client with Switch 2 Pro Controller support. Unofficial open-source fork.','iconURL':icon,'versions':[entry]}
+          source={'name':'Moonlight SW2','identifier':'com.controllerlab.moonlight.sw2.source','iconURL':icon,'website':f'https://github.com/{repo}','apps':[app],'news':[]}
+          pathlib.Path('sidestore.json').write_text(json.dumps(source,indent=2)+'\n')
+          PY
+      - name: Publish versioned release and update source
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA=$(jq -er .head_sha run.json)
+          TAG="sw2-v$VERSION"
+          FEED=sidestore
+          if gh release view "$FEED" --repo "$GH_REPO" >/dev/null 2>&1; then
+            mkdir -p previous
+            gh release download "$FEED" --repo "$GH_REPO" --pattern sidestore.json --dir previous
+            python3 - <<'PY'
+          import json, os, pathlib
+          old=json.load(open('previous/sidestore.json'))['apps'][0]['versions']
+          p=pathlib.Path('sidestore.json'); new=json.loads(p.read_text()); cur=new['apps'][0]['versions'][0]
+          key=lambda s: tuple(int(x) for x in (s+'.0.0').split('.')[:3])
+          assert key(cur['version'])>=key(old[0]['version']), 'Refusing to downgrade the source'
+          new['apps'][0]['versions']=[cur]+[v for v in old if key(v['version'])<key(cur['version'])]
+          p.write_text(json.dumps(new,indent=2)+'\n')
+          PY
+          fi
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$TAG" --repo "$GH_REPO" --pattern "Moonlight-SW2-$VERSION.ipa" --dir existing
+            cmp "publish/Moonlight-SW2-$VERSION.ipa" "existing/Moonlight-SW2-$VERSION.ipa"
+          else
+            gh release create "$TAG" publish/* --repo "$GH_REPO" --target "$SHA" --title "Moonlight SW2 $VERSION" --notes "Approved unsigned IPA from successful run $RUN_ID. Build workflow and source changes: https://github.com/$GH_REPO/tree/$SHA ; upstream revision and patch attached. Upstream: https://github.com/moonlight-stream/moonlight-ios. Sign with SideStore."
+          fi
+          if gh release view "$FEED" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$FEED" sidestore.json --repo "$GH_REPO" --clobber
+          else
+            gh release create "$FEED" sidestore.json --repo "$GH_REPO" --target "$SHA" --title 'SideStore source' --notes 'Add the sidestore.json download URL as a source in SideStore. Only manually approved versions appear here.' --latest=false
+          fi
+          echo "Source: https://github.com/$GH_REPO/releases/download/sidestore/sidestore.json" >> "$GITHUB_STEP_SUMMARY"
