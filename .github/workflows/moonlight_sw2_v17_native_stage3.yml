@@ -523,7 +523,7 @@ jobs:
           from pathlib import Path
           p=Path('src/lib.rs')
           modules='account_connections catalog_types cloudmatch console_profiles credential_vault device_identity diagnostics dlss frame_rate gfn language network network_test persistent_storage proxy queue_servers requests server_vpc_cache settings store_cache store_catalog_page store_index store_requests streamer version'.split()
-          p.write_text('#![recursion_limit = "512"]\nextern crate self as opennow_core;\n'+p.read_text()+''.join('mod '+m+';\n' for m in modules)+'pub mod sw2_session;\n')
+          p.write_text('#![recursion_limit = "512"]\nextern crate self as opennow_core;\n'+p.read_text().replace('pub mod update_apply;', '#[cfg(not(target_os = "ios"))]\n'+'pub mod update_apply;')+''.join('mod '+m+';\n' for m in modules)+'pub mod sw2_session;\n')
           # The prototype deliberately never restores or persists login secrets. Do not
           # touch the existing desktop vault or use the upstream plaintext fallback.
           p=Path('src/credential_vault.rs')
