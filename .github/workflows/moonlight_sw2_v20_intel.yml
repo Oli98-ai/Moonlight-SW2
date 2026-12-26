@@ -701,7 +701,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git clone --recursive https://github.com/moonlight-stream/moonlight-ios.git upstream
+          git clone --no-checkout https://github.com/moonlight-stream/moonlight-ios.git upstream && git -C upstream checkout --detach e4ba712ac79d5821d16c907625ce9e8f5fd89bcc && git -C upstream submodule update --init --recursive
           git -C upstream rev-parse HEAD | tee upstream-revision.txt
           test -s "$GITHUB_WORKSPACE/native-stage3/report/libsw2_ios_bridge.a"
           test -s "$GITHUB_WORKSPACE/native-stage3/report/OpenNOW-LICENSE"
