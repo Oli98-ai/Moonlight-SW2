@@ -1,0 +1,84 @@
+name: V17 Native NVST iPadOS port (stage 1)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios-native-transport:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch upstream native streaming sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          git clone --depth 1 https://github.com/OpenCloudGaming/OpenNOW.git opennow
+          git clone --depth 1 https://github.com/OpenCloudGaming/OpenNOW-Mac.git opennow-mac
+          git -C opennow rev-parse HEAD | tee report/opennow-revision.txt
+          git -C opennow-mac rev-parse HEAD | tee report/opennow-mac-revision.txt
+          cp opennow/LICENSE report/OpenNOW-LICENSE
+          cp opennow-mac/LICENSE report/OpenNOW-Mac-LICENSE
+          xcodebuild -version | tee report/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-path | tee report/iphoneos-sdk.txt
+      - name: Inventory platform-specific code and iOS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, collections
+          root=Path('opennow-mac')
+          lines=[]
+          for f in sorted(root.glob('GFN/**/*.swift')) + sorted(root.glob('OPN/**/*.swift')):
+              hits=[]
+              for n,line in enumerate(f.read_text(errors='replace').splitlines(),1):
+                  if re.search(r'\b(import (AppKit|IOKit|CoreAudio|ScreenCaptureKit|WebRTC)|NSView|NSWindow|NSApplication|IOHID|AudioObjectGetPropertyData)\b',line):
+                      hits.append(f'{n}: {line.strip()}')
+              if hits: lines.append(str(f.relative_to(root))+'\n  '+'\n  '.join(hits))
+          Path('report/swift-platform-inventory.txt').write_text('\n\n'.join(lines)+'\n')
+          root=Path('opennow/native/opennow-streamer')
+          manifests=sorted(root.rglob('Cargo.toml'))
+          Path('report/rust-manifests.txt').write_text('\n\n'.join(str(f)+'\n'+f.read_text() for f in manifests))
+          for family in ('protocol','transport','core','platform-macos','ffi'):
+              matches=[f for f in manifests if f.parent.name=='opennow-streamer-'+family]
+              print(f'{family}: {matches}')
+          PY
+      - name: Install iOS Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd opennow/native/opennow-streamer
+          rustup target add aarch64-apple-ios
+          rustc --version | tee ../../../report/rust-version.txt
+      - name: Compile real protocol and transport for iPadOS arm64
+        shell: bash
+        run: |
+          set -uo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          cd opennow/native/opennow-streamer
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          result=0
+          for crate in opennow-streamer-protocol opennow-streamer-transport; do
+            echo "=== $crate ==="
+            if cargo build --locked --release --target aarch64-apple-ios -p "$crate" 2>&1 | tee "$ROOT/report/$crate.log"; then
+              echo "$crate: PASS" | tee -a "$ROOT/report/results.txt"
+            else
+              echo "$crate: FAIL" | tee -a "$ROOT/report/results.txt"
+              result=1
+            fi
+          done
+          if [ "$result" = 0 ]; then
+            mkdir -p "$ROOT/report/ios-libraries"
+            find target/aarch64-apple-ios/release -maxdepth 1 -name 'libopennow_streamer_*.rlib' -exec cp {} "$ROOT/report/ios-libraries/" \;
+            echo 'Transport compilation only; no GFN session, media output or IPA validated.' | tee -a "$ROOT/report/results.txt"
+          fi
+          exit "$result"
+      - name: Upload V17 port evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: V17-native-iPadOS-port-report
+          path: report/
+          if-no-files-found: warn
