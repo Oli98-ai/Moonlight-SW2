@@ -1,0 +1,621 @@
+name: V17 Native NVST iPadOS port (stage 3 account and session)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-session:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch pinned upstream transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p report adapter
+          git clone https://github.com/OpenCloudGaming/OpenNOW.git opennow
+          git -C opennow checkout 6099270dca3e9b0f59b9f889c0666d3f0e9adca8
+          git -C opennow rev-parse HEAD | tee report/upstream-revision.txt
+          cp opennow/LICENSE report/OpenNOW-LICENSE
+          xcodebuild -version | tee report/xcode.txt
+          rustup target add aarch64-apple-ios
+      - name: Generate SW2 account, RTSPS and Apple bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > adapter/bridge.rs <<'SW2_EOF'
+          mod owned;
+          mod nvst_rtsp;
+          mod signaling_io;
+          mod startup;
+          use startup::StartupToken;
+          use opennow_streamer_protocol::SessionContext;
+          use opennow_streamer_transport::NvstVideoConfig;
+          const MAX_STREAM_FPS:u32=360;
+          #[derive(Clone,Copy,Debug)] pub struct MediaColorQuality;
+          impl MediaColorQuality {
+              fn protocol_name(self)-> &'static str {"8bit_420"}
+              fn bit_depth(self)->u8 {8}
+              fn is_444(self)->bool {false}
+          }
+          #[derive(Clone,Copy,Debug)] pub struct MediaStreamConfig {pub color_quality:MediaColorQuality,pub hdr:bool}
+          fn media_stream_config(_context:&SessionContext)->MediaStreamConfig {
+              // Enforced by Account::prepare before RTSPS.
+              MediaStreamConfig{color_quality:MediaColorQuality,hdr:false}
+          }
+          use opennow_streamer_hid::HidRuntime;
+          use opennow_streamer_transport::{
+              EncodedMediaFrame, NvstUdpReceiverSession, NvstReceiveEvent, ReservedNvstBundle,
+              SharedNvstFeedback, parse_nvst_video_handoff, spawn_nvst_udp_receiver_with_socket,
+              spawn_nvst_mjolnir_receiver,
+          };
+          use std::ffi::{CStr, CString, c_char};
+          use std::sync::{Arc, mpsc::{self, Receiver, TryRecvError}};
+          use std::time::Instant;
+
+          pub struct Session {
+              bundle: Option<ReservedNvstBundle>,
+              rtsp: Option<nvst_rtsp::ActiveNvstRtspSession>,
+              control: Option<NvstUdpReceiverSession>,
+              video: Option<NvstUdpReceiverSession>,
+              media: Option<Receiver<EncodedMediaFrame>>,
+              events: Option<Receiver<NvstReceiveEvent>>,
+              feedback: Option<SharedNvstFeedback>,
+          }
+          impl Session {
+              fn stop(&mut self) {
+                  if let Some(mut rtsp)=self.rtsp.take(){rtsp.shutdown();}
+                  if let Some(video) = self.video.take() { video.stop(); }
+                  if let Some(control) = self.control.take() { control.stop(); }
+              }
+          }
+          impl Drop for Session {fn drop(&mut self){self.stop();}}
+          fn cstr(s: String) -> *mut c_char {
+              CString::new(s).map(CString::into_raw).unwrap_or(std::ptr::null_mut())
+          }
+          #[unsafe(no_mangle)]
+          pub extern "C" fn sw2_nvst_reserve() -> *mut Session {
+              opennow_streamer_transport::install_crypto();
+              match ReservedNvstBundle::reserve() {
+                  Ok(bundle) => Box::into_raw(Box::new(Session { bundle: Some(bundle), rtsp: None, control: None,
+                      video: None, media: None, events: None, feedback: None })),
+                  Err(_) => std::ptr::null_mut(),
+              }
+          }
+          // All functions for a given handle must be called serially; never on the UI thread
+          // when starting/stopping transport. JSON includes ephemeral credentials; don't log.
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_identity(p: *mut Session) -> *mut c_char {
+              let Some(s) = (unsafe { p.as_mut() }) else { return std::ptr::null_mut() };
+              let Some(b) = s.bundle.as_mut() else { return std::ptr::null_mut() };
+              let (Ok(control), Ok(video)) = (b.local_addr(), b.mjolnir_local_addr()) else { return std::ptr::null_mut() };
+              let i = b.identity();
+              cstr(serde_json::json!({"controlPort":control.port(),"videoPort":video.port(),
+                  "iceUsernameFragment":i.ice_username_fragment,"icePassword":i.ice_password,
+                  "dtlsFingerprint":i.dtls_fingerprint}).to_string())
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_string_free(p: *mut c_char) {
+              if !p.is_null() { drop(unsafe { CString::from_raw(p) }); }
+          }
+          // A valid server-negotiated handoff is required, not a GFN website URL.
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_start(p: *mut Session, json: *const c_char) -> i32 {
+              let Some(s) = (unsafe { p.as_mut() }) else { return -1 };
+              if json.is_null() || s.control.is_some() { return -1; }
+              let Ok(value) = serde_json::from_slice(unsafe { CStr::from_ptr(json) }.to_bytes()) else { return -2 };
+              let Ok(Some(config)) = parse_nvst_video_handoff(&value) else { return -2 };
+              start_transport(s,config,None).map(|_|0).unwrap_or_else(|e|e)
+          }
+          fn start_transport(s:&mut Session, config:NvstVideoConfig, waiter:Option<Receiver<()>>)->Result<(),i32>{
+              let Some(bundle)=s.bundle.take() else{return Err(-1)};
+              let (socket, rtc, video_socket) = bundle.into_parts();
+              let (tx, rx) = mpsc::sync_channel(4);
+              let (etx, erx) = mpsc::channel();
+              let use_video = config.mjolnir_udp_port().is_some();
+              let feedback = config.feedback();
+              let hid=Arc::new(HidRuntime::new());
+              let _=hid.bind_session(1);
+              let Ok(control) = spawn_nvst_udp_receiver_with_socket(config.clone(), tx.clone(), etx.clone(),
+                  Some(socket), Some(rtc), hid, waiter) else { return Err(-3) };
+              if use_video {
+                  match spawn_nvst_mjolnir_receiver(video_socket, config, tx, etx) {
+                      Ok(video) => s.video = Some(video),
+                      Err(_) => { control.stop(); return Err(-3); }
+                  }
+              }
+              s.control = Some(control); s.media = Some(rx); s.events = Some(erx); s.feedback = Some(feedback);
+              Ok(())
+          }
+          #[repr(C)]
+          pub struct FrameView {
+              pub data: *const u8, pub length: usize, pub codec: u32,
+              pub timestamp: u64, pub frame_index: u32, pub keyframe: u8, pub contiguous: u8,
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_poll(p: *mut Session) -> *mut EncodedMediaFrame {
+              let Some(s) = (unsafe { p.as_mut() }) else { return std::ptr::null_mut() };
+              if let Some(events) = &s.events { for _ in 0..64 { if events.try_recv().is_err() { break; } } }
+              let Some(media) = &s.media else { return std::ptr::null_mut() };
+              match media.try_recv() {
+                  Ok(frame) => Box::into_raw(Box::new(frame)),
+                  Err(TryRecvError::Empty | TryRecvError::Disconnected) => std::ptr::null_mut(),
+              }
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_frame_view(p: *const EncodedMediaFrame, out: *mut FrameView) -> i32 {
+              let (Some(f), Some(out)) = (unsafe { p.as_ref() }, unsafe { out.as_mut() }) else { return -1 };
+              *out = FrameView { data:f.payload.as_ptr(), length:f.payload.len(),
+                  codec:match f.codec.as_str() {"H264"=>1,"H265"=>2,"AV1"=>3,"OPUS"|"opus" => 4,_=>0},
+                  timestamp:f.rtp_timestamp, frame_index:f.frame_index.unwrap_or(0),
+                  keyframe:u8::from(f.keyframe), contiguous:u8::from(f.contiguous) };
+              0
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_frame_free(p: *mut EncodedMediaFrame) {
+              if !p.is_null() { drop(unsafe { Box::from_raw(p) }); }
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_video_feedback(p: *mut Session, frame_index:u32, bytes:u32, accepted:u8) {
+              if let Some(s) = unsafe { p.as_mut() } {
+                  if let Some(f) = &s.feedback {
+                      if accepted != 0 { f.publish_accepted_frame(frame_index, bytes, Instant::now()); }
+                      else { f.retire_undelivered_frame(frame_index); f.request_keyframe(); }
+                  }
+              }
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_send_input(p:*mut Session, bytes:*const u8, len:usize, partial:u8) -> i32 {
+              let Some(s) = (unsafe { p.as_mut() }) else {return -1};
+              if bytes.is_null() || len == 0 || len > 65536 {return -1}
+              let Some(c) = &s.control else {return -1};
+              match c.send_input(unsafe { std::slice::from_raw_parts(bytes,len) }.to_vec(), partial != 0) {
+                  Ok(()) => 0, Err(_) => -2,
+              }
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_nvst_free(p: *mut Session) {
+              if !p.is_null() { drop(unsafe { Box::from_raw(p) }); }
+          }
+          SW2_EOF
+          cat > adapter/bridge.h <<'SW2_EOF'
+          #pragma once
+          #include <stdint.h>
+          #include <stddef.h>
+          typedef struct SW2Session SW2Session;
+          typedef struct SW2Frame SW2Frame;
+          typedef struct { const uint8_t *data; size_t length; uint32_t codec; uint64_t timestamp; uint32_t frame_index; uint8_t keyframe, contiguous; } SW2FrameView;
+          SW2Session *sw2_nvst_reserve(void);
+          char *sw2_nvst_identity(SW2Session *);
+          void sw2_nvst_string_free(char *);
+          int32_t sw2_nvst_start(SW2Session *, const char *);
+          SW2Frame *sw2_nvst_poll(SW2Session *);
+          int32_t sw2_nvst_frame_view(const SW2Frame *, SW2FrameView *);
+          void sw2_nvst_frame_free(SW2Frame *);
+          void sw2_nvst_video_feedback(SW2Session *, uint32_t, uint32_t, uint8_t);
+          int32_t sw2_nvst_send_input(SW2Session *, const uint8_t *, size_t, uint8_t);
+          void sw2_nvst_free(SW2Session *);
+
+          // Stage 3; use the same background serial queue for all operations.
+          // Returned UTF-8 JSON strings must be freed using sw2_nvst_string_free.
+          // Data directory must be a dedicated app-private directory. Do not log results.
+          typedef struct SW2Account SW2Account;
+          SW2Account *sw2_gfn_new(const char *data_dir);
+          char *sw2_gfn_call(SW2Account *, const char *method, const char *params_json);
+          char *sw2_gfn_connect(SW2Account *, SW2Session *, const char *owned_session_json);
+          void sw2_gfn_free(SW2Account *);
+          SW2_EOF
+          cat > adapter/video.h <<'SW2_EOF'
+          #import <AVFoundation/AVFoundation.h>
+          #import "bridge.h"
+          NS_ASSUME_NONNULL_BEGIN
+          // Serial caller only; the display layer is created/attached by the app on its main thread.
+          @interface SW2NativeVideo : NSObject
+          -(instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer;
+          -(BOOL)submit:(SW2FrameView)frame;
+          -(void)reset;
+          @end
+          NS_ASSUME_NONNULL_END
+          SW2_EOF
+          cat > adapter/video.m <<'SW2_EOF'
+          #import "video.h"
+          #import <CoreMedia/CoreMedia.h>
+          #import <VideoToolbox/VideoToolbox.h>
+          static NSUInteger prefix(const uint8_t *b, NSUInteger n, NSUInteger i) {
+              if (i+3 <= n && b[i]==0 && b[i+1]==0 && b[i+2]==1) return 3;
+              if (i+4 <= n && b[i]==0 && b[i+1]==0 && b[i+2]==0 && b[i+3]==1) return 4;
+              return 0;
+          }
+          @interface SW2NativeVideo ()
+          @property(nonatomic,strong) AVSampleBufferDisplayLayer *layer;
+          @end
+          @implementation SW2NativeVideo {
+              NSData *_vps, *_sps, *_pps;
+              CMVideoFormatDescriptionRef _format;
+              uint32_t _codec;
+              BOOL _needsKeyframe;
+          }
+          -(instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer {
+              if ((self=[super init])) { _layer=layer; _needsKeyframe=YES; }
+              return self;
+          }
+          -(void)dealloc { if (_format) CFRelease(_format); }
+          -(void)reset {
+              if (_format) { CFRelease(_format); _format=NULL; }
+              _vps=nil; _sps=nil; _pps=nil; _codec=0; _needsKeyframe=YES;
+              [_layer flushAndRemoveImage];
+          }
+          -(BOOL)submit:(SW2FrameView)f {
+              if ((f.codec!=1 && f.codec!=2) || !f.data || !f.length || f.length>32*1024*1024) return NO;
+              if (_codec != f.codec) { [self reset]; _codec=f.codec; }
+              if (!f.contiguous || _layer.status==AVQueuedSampleBufferRenderingStatusFailed) { [_layer flush]; _needsKeyframe=YES; }
+              NSMutableData *sample=[NSMutableData data];
+              BOOL changed=NO, hasPicture=NO;
+              NSUInteger i=0;
+              while (i<f.length) {
+                  NSUInteger p=prefix(f.data,f.length,i);
+                  if (!p) { i++; continue; }
+                  NSUInteger start=i+p, end=start;
+                  while (end<f.length && !prefix(f.data,f.length,end)) end++;
+                  i=end;
+                  if (end<=start || (f.codec==2 && end-start<2)) continue;
+                  uint8_t type=f.codec==1?(f.data[start]&31):((f.data[start]>>1)&63);
+                  NSData *nal=[NSData dataWithBytes:f.data+start length:end-start];
+                  if ((f.codec==1 && type==7) || (f.codec==2 && type==33)) { changed|=![_sps isEqualToData:nal]; _sps=nal; continue; }
+                  if ((f.codec==1 && type==8) || (f.codec==2 && type==34)) { changed|=![_pps isEqualToData:nal]; _pps=nal; continue; }
+                  if (f.codec==2 && type==32) { changed|=![_vps isEqualToData:nal]; _vps=nal; continue; }
+                  hasPicture |= f.codec==1?(type>=1 && type<=5):(type<=31);
+                  uint32_t len=CFSwapInt32HostToBig((uint32_t)nal.length);
+                  [sample appendBytes:&len length:4]; [sample appendData:nal];
+              }
+              if (changed) {
+                  if (_format) { CFRelease(_format); _format=NULL; }
+                  _needsKeyframe=YES;
+              }
+              if (!_format && _sps && _pps && (f.codec==1 || _vps)) {
+                  const uint8_t *p[]={_sps.bytes,_pps.bytes}; size_t n[]={_sps.length,_pps.length};
+                  OSStatus e;
+                  if (f.codec==1) e=CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,2,p,n,4,&_format);
+                  else { const uint8_t *q[]={_vps.bytes,_sps.bytes,_pps.bytes}; size_t m[]={_vps.length,_sps.length,_pps.length};
+                      e=CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault,3,q,m,4,NULL,&_format); }
+                  if (e) return NO;
+              }
+              if (!hasPicture || !_format || (_needsKeyframe && !f.keyframe) || !_layer.readyForMoreMediaData) { if (hasPicture) _needsKeyframe=YES; return NO; }
+              CMBlockBufferRef block=NULL; CMSampleBufferRef buffer=NULL;
+              size_t size=sample.length;
+              OSStatus e=CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault,NULL,size,kCFAllocatorDefault,NULL,0,size,0,&block);
+              if (!e) e=CMBlockBufferReplaceDataBytes(sample.bytes,block,0,size);
+              CMSampleTimingInfo timing={kCMTimeInvalid,CMTimeMake((int64_t)f.timestamp,90000),kCMTimeInvalid};
+              if (!e) e=CMSampleBufferCreateReady(kCFAllocatorDefault,block,_format,1,1,&timing,1,&size,&buffer);
+              if (!e) {
+                  CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(buffer,true);
+                  if (attachments && CFArrayGetCount(attachments)) {
+                      CFMutableDictionaryRef a=(CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0);
+                      CFDictionarySetValue(a,kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
+                      if (!f.keyframe) CFDictionarySetValue(a,kCMSampleAttachmentKey_NotSync,kCFBooleanTrue);
+                  }
+                  [_layer enqueueSampleBuffer:buffer]; _needsKeyframe=NO;
+              } else _needsKeyframe=YES;
+              if (buffer) CFRelease(buffer); if (block) CFRelease(block);
+              return e==0;
+          }
+          @end
+          SW2_EOF
+          cat > adapter/smoke.m <<'SW2_EOF'
+          #import <Foundation/Foundation.h>
+          #import "video.h"
+          #include <string.h>
+          int main(int argc, const char **argv) {
+              @autoreleasepool {
+                  NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+                  SW2Account *account=sw2_gfn_new(dir.UTF8String);
+                  if (!account) return 20;
+                  char *profile=sw2_gfn_call(account,"profile.get","{}");
+                  if (!profile) return 21;
+                  NSDictionary *profileJSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:profile length:strlen(profile)] options:0 error:NULL];
+                  sw2_nvst_string_free(profile);
+                  if (![profileJSON[@"ok"] boolValue] || ![profileJSON[@"result"][@"resolution"] isEqual:@"1920x1080"]) return 22;
+                  char *invalid=sw2_gfn_call(account,"not.a.method","{}");
+                  if (!invalid) return 23;
+                  NSDictionary *invalidJSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:invalid length:strlen(invalid)] options:0 error:NULL];
+                  sw2_nvst_string_free(invalid);
+                  if ([invalidJSON[@"ok"] boolValue] || ![invalidJSON[@"error"][@"code"] isEqual:@"unknown_method"]) return 24;
+                  SW2Session *reject=sw2_nvst_reserve();
+                  if (!reject) return 25;
+                  char *notOwned=sw2_gfn_connect(account,reject,"{}");
+                  if (!notOwned) return 26;
+                  NSDictionary *rejected=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:notOwned length:strlen(notOwned)] options:0 error:NULL];
+                  sw2_nvst_string_free(notOwned);
+                  if ([rejected[@"ok"] boolValue]) return 27;
+                  sw2_nvst_free(reject); sw2_gfn_free(account);
+                  [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
+                  NSLog(@"Native account ABI, safe defaults and unauthorized attachment rejection passed.");
+                  SW2Session *s=sw2_nvst_reserve();
+                  if (!s) return 1;
+                  char *identity=sw2_nvst_identity(s);
+                  if (!identity) { sw2_nvst_free(s); return 2; }
+                  NSDictionary *j=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:identity length:strlen(identity)] options:0 error:NULL];
+                  sw2_nvst_string_free(identity);
+                  if (![j[@"controlPort"] intValue] || ![j[@"videoPort"] intValue] || ![j[@"dtlsFingerprint"] length]) {sw2_nvst_free(s); return 3;}
+                  if (sw2_nvst_start(s,"{}")!=-2 || sw2_nvst_poll(s)!=NULL) {sw2_nvst_free(s); return 4;}
+                  NSDictionary *handoff=@{@"nvstVideo":@{@"clientUdpPort":j[@"controlPort"],@"videoPeerIp":@"127.0.0.1",@"videoPeerPort":@49152,@"srtpAesKeyHex":@"000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",@"srtpSaltHex":@"00000000000000009ECA935E",@"codec":@"H264"}};
+                  NSData *context=[NSJSONSerialization dataWithJSONObject:handoff options:0 error:NULL];
+                  NSString *json=[[NSString alloc] initWithData:context encoding:NSUTF8StringEncoding];
+                  if (sw2_nvst_start(s,json.UTF8String)!=0) {sw2_nvst_free(s); return 6;}
+                  sw2_nvst_free(s);
+                  SW2NativeVideo *v=[[SW2NativeVideo alloc] initWithLayer:[AVSampleBufferDisplayLayer layer]];
+                  if ([v submit:(SW2FrameView){0}]) return 5;
+                  if (argc > 1) {
+                      NSData *fixture=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+                      if (!fixture || ![v submit:(SW2FrameView){.data=fixture.bytes,.length=fixture.length,.codec=1,.keyframe=1,.contiguous=1}]) return 7;
+                  }
+                  [v reset];
+                  NSLog(@"Native transport reservation, invalid handoff rejection and video initialization passed.");
+              }
+              return 0;
+          }
+          SW2_EOF
+          cat > adapter/sw2_session.rs <<'SW2_EOF'
+          // MIT OpenNOW adapter. Each handle is used on one background serial queue.
+          use crate::{cloudmatch, gfn::{GfnService, ServiceError, SessionCreateOutcome, TokenPurpose}, settings::SettingsStore, streamer::StreamerService};
+          use serde_json::{Value,json};
+          use std::path::PathBuf;
+          pub struct Account { service: GfnService, settings: Value, pending: Option<String> }
+          fn error(code: &'static str, message: impl Into<String>) -> ServiceError { ServiceError { code, message: message.into() } }
+          impl Account {
+              pub fn new(dir: PathBuf) -> Result<Self,String> {
+                  std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+                  let mut settings=SettingsStore::load(Some(dir.clone())).map_err(|e|e.to_string())?.all();
+                  for (k,v) in json!({"resolution":"1920x1080","fps":60,"maxBitrateMbps":20,
+                      "codec":"h264","fallbackCodec":"h264","colorQuality":"8bit_420","enableHdr":false,
+                      "nativeHdrSupported":false,"webrtcCompatibilityMode":"off","allianceWebrtcCompatibility":false,
+                      "microphoneMode":"disabled","nativeCloudGsyncMode":"disabled","enableCloudGsync":false,
+                      "frameGeneration":"off","upscaling":"off"}).as_object().unwrap() { settings[k]=v.clone(); }
+                  Ok(Self{service:GfnService::new(dir)?,settings,pending:None})
+              }
+              pub fn call(&mut self, method:&str, params:&Value)->Result<Value,ServiceError> {
+                  crate::requests::scope(Default::default(), || self.dispatch(method,params))
+              }
+              fn dispatch(&mut self, method:&str, params:&Value)->Result<Value,ServiceError> {
+                  match method {
+                      "profile.get"=>Ok(json!({"resolution":self.settings["resolution"],"fps":self.settings["fps"],
+                          "codec":self.settings["codec"],"maxBitrateMbps":self.settings["maxBitrateMbps"],"hdr":false})),
+                      "auth.providers.list"=>self.service.providers(),
+                      "auth.device.start"=>self.service.start_device_login(params),
+                      "auth.device.poll"=>self.service.poll_device_login(params),
+                      "auth.device.complete"=>{
+                          let mut p=params.clone(); p["staySignedIn"]=json!(false); self.service.complete_device_login(&p)
+                      },
+                      "auth.device.cancel"=>self.service.cancel_device_login(params),
+                      "auth.session.get"=>self.service.session(),
+                      "auth.logout"=> {
+                          if self.pending.is_some() || !self.service.active_session()?["session"].is_null() {
+                              return Err(error("session_active","End the session before signing out"));
+                          }
+                          self.service.logout()
+                      },
+                      "catalog.public.list"=>self.service.public_catalog(params,&self.settings),
+                      "catalog.library.list"=>self.service.library_catalog(params,&self.settings),
+                      "catalog.game.get"=>self.service.catalog_game(params,&self.settings),
+                      "catalog.launch.inspect"=>self.service.catalog_launch_inspect(params,&self.settings),
+                      "session.create"=>{
+                          if self.pending.is_some() {return Err(error("session_pending","Accept or cancel the existing allocation first"));}
+                          let (auth,_)=self.service.authenticated_snapshot(TokenPurpose::ServiceId,false)?;
+                          let settings=cloudmatch::allocation_settings(&self.settings,&auth);
+                          let result=self.service.create_session(params,&settings,|s| Ok(s.clone()))?;
+                          if let Some(id)=result["session"]["sessionId"].as_str() {self.pending=Some(id.to_owned());}
+                          Ok(result)
+                      },
+                      "session.accept"=>{
+                          let id=params["sessionId"].as_str().ok_or_else(||error("invalid_parameter","Missing session ID"))?;
+                          if self.pending.as_deref()!=Some(id) {return Err(error("session_not_owned","No matching pending allocation"));}
+                          let accepted=params["accepted"]==true;
+                          let outcome=self.service.finish_session_create(id,accepted)?;
+                          self.pending=None;
+                          Ok(json!({"accepted":outcome==SessionCreateOutcome::HandedOff}))
+                      },
+                      "session.active.get"=>self.service.active_session(),
+                      "session.poll"=>self.service.poll_session(params),
+                      "session.stop"=>{
+                          if let Some(id)=self.pending.clone() {
+                              self.service.finish_session_create(&id,false)?;
+                              self.pending=None;
+                              return Ok(json!({"session":null}));
+                          }
+                          self.service.stop_session(params,&self.settings)
+                      },
+                      _=>Err(error("unknown_method","Unsupported native account method"))
+                  }
+              }
+              pub fn prepare(&self, params:&Value)->Result<Value,ServiceError> {
+                  crate::requests::scope(Default::default(), || {
+                      if self.pending.is_some() {return Err(error("session_pending","Accept the allocation first"));}
+                      let result=self.service.prepare_owned_stream(params,|owned| {
+                          StreamerService::new().prepare_embedded(owned,&self.settings)
+                              .map_err(|e|error(e.code,e.message))
+                      })?;
+                      let context=&result["context"];
+                      let s=&context["settings"];
+                      let p=&context["session"]["negotiatedStreamProfile"];
+                      if context["session"]["transportMode"]=="webrtc" || s["transportMode"]=="webrtc"
+                          || s["enableHdr"]==true || s["resolution"]!="1920x1080"
+                          || s["fps"]!=60 || !matches!(s["codec"].as_str(),Some("h264"|"H264"))
+                          || p["codec"].as_str().is_some_and(|c|c!="H264")
+                          || p["colorQuality"].as_str().is_some_and(|c|c!="8bit_420") {
+                          return Err(error("unsupported_profile","Native prototype requires H264 SDR 1080p60"));
+                      }
+                      Ok(context.clone())
+                  })
+              }
+          }
+          impl Drop for Account {
+              fn drop(&mut self) {
+                  if let Some(id)=self.pending.take() { let _=self.service.finish_session_create(&id,false); }
+              }
+          }
+          SW2_EOF
+          cat > adapter/owned.rs <<'SW2_EOF'
+          use crate::{Session,cstr,start_transport,nvst_rtsp,startup};
+          use opennow_core::sw2_session::Account;
+          use opennow_streamer_protocol::SessionContext;
+          use opennow_streamer_transport::parse_nvst_video_handoff;
+          use serde_json::{Value,json};
+          use std::{ffi::{CStr,c_char}, path::PathBuf, sync::mpsc, time::Duration};
+
+          fn reply(result: Result<Value,(&str,String)>)->*mut c_char {
+              cstr(match result {
+                  Ok(v)=>json!({"ok":true,"result":v}),
+                  Err((code,message))=>json!({"ok":false,"error":{"code":code,"message":message}})
+              }.to_string())
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_gfn_new(dir:*const c_char)->*mut Account {
+              if dir.is_null(){return std::ptr::null_mut();}
+              let Ok(dir)=(unsafe{CStr::from_ptr(dir)}).to_str() else{return std::ptr::null_mut()};
+              if dir.is_empty(){return std::ptr::null_mut();}
+              Account::new(PathBuf::from(dir)).map(|a|Box::into_raw(Box::new(a))).unwrap_or(std::ptr::null_mut())
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_gfn_call(p:*mut Account,method:*const c_char,params:*const c_char)->*mut c_char {
+              let Some(a)=(unsafe{p.as_mut()}) else{return reply(Err(("invalid_handle","No account handle".into())))};
+              if method.is_null() || params.is_null(){return reply(Err(("invalid_parameter","Missing method or JSON".into())))}
+              let Ok(method)=(unsafe{CStr::from_ptr(method)}).to_str() else{return reply(Err(("invalid_parameter","Invalid UTF-8".into())))};
+              let Ok(params)=serde_json::from_slice::<Value>(unsafe{CStr::from_ptr(params)}.to_bytes()) else{return reply(Err(("invalid_parameter","Invalid JSON".into())))};
+              if !params.is_object(){return reply(Err(("invalid_parameter","Expected object".into())))}
+              reply(a.call(method,&params).map_err(|e|(e.code,e.message)))
+          }
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_gfn_free(p:*mut Account) {
+              if !p.is_null(){drop(unsafe{Box::from_raw(p)})}
+          }
+          // No transport credentials cross the C interface. The supplied session is
+          // checked against the account's own active allocation before any network I/O.
+          #[unsafe(no_mangle)]
+          pub unsafe extern "C" fn sw2_gfn_connect(a:*mut Account,p:*mut Session,params:*const c_char)->*mut c_char {
+              let (Some(a),Some(s))=(unsafe{a.as_mut()},unsafe{p.as_mut()}) else{return reply(Err(("invalid_handle","Missing handle".into())))};
+              if s.control.is_some() || s.bundle.is_none() || params.is_null(){return reply(Err(("invalid_state","Reserve a fresh transport first".into())))}
+              let Ok(params)=serde_json::from_slice::<Value>(unsafe{CStr::from_ptr(params)}.to_bytes()) else{return reply(Err(("invalid_parameter","Invalid JSON".into())))};
+              let result=(||{
+                  let context=a.prepare(&params).map_err(|e|(e.code,e.message))?;
+                  let mut context:SessionContext=serde_json::from_value(context).map_err(|_|("invalid_context","Invalid native session context".into()))?;
+                  let token=startup::EngineCancellation::default().token();
+                  let mut prepared=nvst_rtsp::prepare_owned_nvst(&context,s.bundle.as_mut().unwrap(),token)
+                     .map_err(|e|(e.code,"Native RTSPS negotiation failed".into()))?;
+                  context.nvst_video=Some(prepared.handoff.clone());
+                  let value=serde_json::to_value(context).map_err(|_|("invalid_context","Cannot encode media context".into()))?;
+                  let config=parse_nvst_video_handoff(&value).ok().flatten().ok_or(("invalid_handoff","Missing negotiated native media configuration".into()))?;
+                  let feedback=config.feedback();
+                  prepared.announce().map_err(|e|(e.code,"Native ANNOUNCE failed".into()))?;
+                  let (ready,waiter)=mpsc::sync_channel(1);
+                  start_transport(s,config,Some(waiter)).map_err(|_|("transport_start","Could not initialize NVST transport".into()))?;
+                  nvst_rtsp::wait_authenticated_transport(||{prepared.check_startup()?;Ok(feedback.authenticated_transport_ready())},Duration::from_secs(20))
+                      .map_err(|e|(e.code,"Authenticated media transport did not become ready".into()))?;
+                  let active=prepared.finish().map_err(|e|(e.code,"Native PLAY failed".into()))?;
+                  s.rtsp=Some(active);
+                  ready.try_send(()).map_err(|_|("transport_closed","Native transport stopped".into()))?;
+                  Ok(json!({"connected":true}))
+              })();
+              if result.is_err(){s.stop();}
+              reply(result)
+          }
+          SW2_EOF
+          cat > adapter/patch_core.py <<'SW2_EOF'
+          from pathlib import Path
+          p=Path('src/lib.rs')
+          modules='account_connections catalog_types cloudmatch console_profiles credential_vault device_identity diagnostics dlss frame_rate gfn language network network_test persistent_storage proxy queue_servers requests server_vpc_cache settings store_cache store_catalog_page store_index store_requests streamer version'.split()
+          p.write_text('#![recursion_limit = "512"]\nextern crate self as opennow_core;\n'+p.read_text()+''.join('mod '+m+';\n' for m in modules)+'pub mod sw2_session;\n')
+          # The prototype deliberately never restores or persists login secrets. Do not
+          # touch the existing desktop vault or use the upstream plaintext fallback.
+          p=Path('src/credential_vault.rs')
+          s=p.read_text()
+          pos=s.index('impl CredentialVault {')
+          s=s[:pos]+'''struct SW2NoSecretStore;
+          impl SecretStore for SW2NoSecretStore {
+              fn get(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+              fn set(&self, _: &str, _: &str) -> Result<(), String> { Err("Persistent login disabled in SW2 prototype".into()) }
+              fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+          }
+          '''+s[pos:]
+          a=s.index('    pub fn new(data_dir: PathBuf) -> Self {')
+          b=s.index('    #[cfg(any(target_os = "linux", test))]', a)
+          s=s[:a]+'''    pub fn new(data_dir: PathBuf) -> Self {
+                  Self { metadata_path: data_dir.join("accounts.json"), store: Box::new(SW2NoSecretStore),
+                      local_only: false, warnings: Mutex::new(Default::default()), suppressed: Mutex::new(Vec::new()) }
+              }
+          '''+s[b:]
+          p.write_text(s)
+          # Do not migrate desktop credentials into this new client.
+          p=Path('src/gfn.rs'); s=p.read_text()
+          a=s.index('        match vault.migrate_legacy_electron_sessions()')
+          b=s.index('        let store_cache',a)
+          s=s[:a]+s[b:];p.write_text(s)
+          SW2_EOF
+          echo 'AAAAAWdCwAraEJsBEAAAAwAQAAADACjxImoAAAABaM4PyAAAAQYF//9P3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVibG9jaz0wOjA6MCBhbmFseXNlPTA6MCBtZT1kaWEgc3VibWU9MCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MCA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0wIHRocmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTAgd2VpZ2h0cD0wIGtleWludD0yNTAga2V5aW50X21pbj0xIHNjZW5lY3V0PTAgaW50cmFfcmVmcmVzaD0wIHJjPWNyZiBtYnRyZWU9MCBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0wAIAAAAFliIQ6EYoAAjFxwABDyjgACAXJycnXXXXXXXXXXXXg' | base64 -D > adapter/fixture.h264
+          cd opennow/native/opennow-core
+          cp "$GITHUB_WORKSPACE/adapter/sw2_session.rs" src/sw2_session.rs
+          python3 "$GITHUB_WORKSPACE/adapter/patch_core.py"
+          cd ../opennow-streamer
+          mkdir -p crates/sw2-ios-bridge/src
+          cp "$GITHUB_WORKSPACE/adapter/bridge.rs" crates/sw2-ios-bridge/src/lib.rs
+          cp "$GITHUB_WORKSPACE/adapter/owned.rs" crates/sw2-ios-bridge/src/owned.rs
+          for source in nvst_rtsp nvst_rtsp_color nvst_rtsp_negotiation nvst_rtsp_transport_diagnostics signaling_io startup; do
+            cp "crates/opennow-streamer-core/src/$source.rs" "crates/sw2-ios-bridge/src/$source.rs"
+          done
+          sed -i '' 's/use opennow_streamer_platform::MediaStreamConfig;/use crate::MediaStreamConfig;/' crates/sw2-ios-bridge/src/nvst_rtsp{,_color}.rs
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('Cargo.toml')
+          p.write_text(p.read_text().replace('members = [','members = [\n    "crates/sw2-ios-bridge",',1))
+          PYCODE
+          cat > crates/sw2-ios-bridge/Cargo.toml <<'SW2_EOF'
+          [package]
+          name = "sw2-ios-bridge"
+          version.workspace = true
+          edition.workspace = true
+          license.workspace = true
+          [lib]
+          crate-type = ["staticlib"]
+          [dependencies]
+          opennow-streamer-transport = { path = "../opennow-streamer-transport" }
+          opennow-streamer-hid = { path = "../opennow-streamer-hid" }
+          serde_json.workspace = true
+          opennow-core = { path = "../../../opennow-core" }
+          opennow-streamer-protocol = { path = "../opennow-streamer-protocol" }
+          getrandom.workspace = true
+          rustls.workspace = true
+          tungstenite.workspace = true
+          SW2_EOF
+      - name: Build and link the native iPadOS arm64 bridge
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          cd opennow/native/opennow-streamer
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          cargo rustc --release --target aarch64-apple-ios -p sw2-ios-bridge -- --print native-static-libs 2>&1 | tee "$ROOT/report/ios-rust-build.log"
+          cp target/aarch64-apple-ios/release/libsw2_ios_bridge.a "$ROOT/report/"
+          cd "$ROOT/adapter"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDKROOT" -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/report/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-ios-link-smoke" 2>&1 | tee "$ROOT/report/ios-link.log"
+          file "$ROOT/report/sw2-ios-link-smoke" | tee "$ROOT/report/ios-binary.txt"
+          echo "iOS static archive and native executable link: PASS" | tee "$ROOT/report/results.txt"
+      - name: Run native desktop smoke test (same source, actual Rust sockets and Apple sample buffer)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          cd opennow/native/opennow-streamer
+          cargo rustc --release --locked -p sw2-ios-bridge -- --print native-static-libs 2>&1 | tee "$ROOT/report/macos-rust-build.log"
+          cd "$ROOT/adapter"
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/opennow/native/opennow-streamer/target/release/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-macos-smoke" 2>&1 | tee "$ROOT/report/macos-link.log"
+          "$ROOT/report/sw2-macos-smoke" fixture.h264 2>&1 | tee "$ROOT/report/macos-smoke.log"
+          echo "Mac smoke: PASS (account ABI, invalid session rejection, local sockets, H264 sample enqueue; not live GFN)" | tee -a "$ROOT/report/results.txt"
+      - name: Upload source and build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: V17-native-iPadOS-stage3
+          path: |
+            report/
+            adapter/
+          if-no-files-found: warn
