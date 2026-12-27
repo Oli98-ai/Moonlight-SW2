@@ -3411,7 +3411,7 @@ jobs:
                   _inputMouse.mouseInput.mouseMovedHandler=nil;_inputMouse.mouseInput.leftButton.pressedChangedHandler=nil;_inputMouse.mouseInput.rightButton.pressedChangedHandler=nil;
                   _inputMouse=GCMouse.current;
               }
-              if(_inputKeyboard!=GCKeyboard.coalesced){_inputKeyboard.keyboardInput.keyChangedHandler=nil;_inputKeyboard=GCKeyboard.coalesced;}
+              if(_inputKeyboard!=GCKeyboard.coalescedKeyboard){_inputKeyboard.keyboardInput.keyChangedHandler=nil;_inputKeyboard=GCKeyboard.coalescedKeyboard;}
               __weak SW2NativeCloudController *weakSelf=self;
               _inputMouse.mouseInput.mouseMovedHandler=^(GCMouseInput *input,float dx,float dy){SW2NativeCloudController *s=weakSelf;if(s)@synchronized(s){if(!s->_inactive&&!s->_menuOpen)s->_mouseEvents++;}};
               void (^mouseButton)(GCControllerButtonInput *,float,BOOL)=^(GCControllerButtonInput *input,float value,BOOL pressed){SW2NativeCloudController *s=weakSelf;if(s)@synchronized(s){if(!s->_inactive&&!s->_menuOpen)s->_mouseEvents++;}};
