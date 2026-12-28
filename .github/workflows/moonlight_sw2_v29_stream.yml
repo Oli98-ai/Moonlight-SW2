@@ -393,7 +393,7 @@ jobs:
           -(void)dealloc { if (_format) CFRelease(_format); }
           -(void)reset {
               if (_format) { CFRelease(_format); _format=NULL; }
-              _vps=nil; _sps=nil; _pps=nil; _codec=0; _needsKeyframe=YES;self.frameSize=CGSizeZero;
+              _vps=nil; _sps=nil; _pps=nil; _codec=0; _needsKeyframe=YES;self.frameSize=CGSizeMake(0,0);
               [_layer flushAndRemoveImage];
           }
           -(BOOL)submit:(SW2FrameView)f {
@@ -954,7 +954,7 @@ jobs:
           cargo rustc --release --target aarch64-apple-ios -p sw2-ios-bridge -- --print native-static-libs 2>&1 | tee "$ROOT/report/ios-rust-build.log"
           cp target/aarch64-apple-ios/release/libsw2_ios_bridge.a "$ROOT/report/"
           cd "$ROOT/adapter"
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDKROOT" -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/report/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-ios-link-smoke" 2>&1 | tee "$ROOT/report/ios-link.log"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDKROOT" -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/report/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-ios-link-smoke" 2>&1 | tee "$ROOT/report/ios-link.log"
           file "$ROOT/report/sw2-ios-link-smoke" | tee "$ROOT/report/ios-binary.txt"
           echo "iOS static archive and native executable link: PASS" | tee "$ROOT/report/results.txt"
       - name: Run native desktop smoke test (same source, actual Rust sockets and Apple sample buffer)
@@ -966,7 +966,7 @@ jobs:
           cd opennow/native/opennow-streamer
           cargo rustc --release --locked -p sw2-ios-bridge -- --print native-static-libs 2>&1 | tee "$ROOT/report/macos-rust-build.log"
           cd "$ROOT/adapter"
-          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/opennow/native/opennow-streamer/target/release/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-macos-smoke" 2>&1 | tee "$ROOT/report/macos-link.log"
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra video.m smoke.m "$ROOT/opennow/native/opennow-streamer/target/release/libsw2_ios_bridge.a" -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv -o "$ROOT/report/sw2-macos-smoke" 2>&1 | tee "$ROOT/report/macos-link.log"
           "$ROOT/report/sw2-macos-smoke" fixture.h264 2>&1 | tee "$ROOT/report/macos-smoke.log"
           echo "Mac smoke: PASS (account ABI, invalid session rejection, local sockets, H264 sample enqueue; not live GFN)" | tee -a "$ROOT/report/results.txt"
       # SW2_NATIVE_SOURCE_END
@@ -4170,7 +4170,7 @@ jobs:
           python3 setup-deps.py
           xcodebuild -version
           xcodebuild -list -project Moonlight.xcodeproj
-          xcodebuild -project Moonlight.xcodeproj -scheme Moonlight -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/clbuild" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" OTHER_LDFLAGS="\$(inherited) -framework WebKit -framework SafariServices -framework GameController -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv $GITHUB_WORKSPACE/native-stage3/report/libsw2_ios_bridge.a $GITHUB_WORKSPACE/native-video.o" IPHONEOS_DEPLOYMENT_TARGET=16.0 PRODUCT_BUNDLE_IDENTIFIER=com.controllerlab.moonlight.sw2 build
+          xcodebuild -project Moonlight.xcodeproj -scheme Moonlight -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/clbuild" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" OTHER_LDFLAGS="\$(inherited) -framework WebKit -framework SafariServices -framework GameController -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework VideoToolbox -framework QuartzCore -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Network -liconv -lresolv $GITHUB_WORKSPACE/native-stage3/report/libsw2_ios_bridge.a $GITHUB_WORKSPACE/native-video.o" IPHONEOS_DEPLOYMENT_TARGET=16.0 PRODUCT_BUNDLE_IDENTIFIER=com.controllerlab.moonlight.sw2 build
           cd ..
           mkdir -p release/Payload
           APP="$(find "$RUNNER_TEMP/clbuild/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" -type d -print -quit)"
