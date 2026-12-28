@@ -2750,12 +2750,28 @@ jobs:
           @property(nonatomic,strong) NSArray *lastSent;
           @end
           @implementation CLCloudController
-          -(void)paintButton:(UIButton *)b background:(UIColor *)background foreground:(UIColor *)foreground {
-              UIButtonConfiguration *c=b.configuration?:[UIButtonConfiguration filledButtonConfiguration];c.baseBackgroundColor=background;c.baseForegroundColor=foreground;UIBackgroundConfiguration *bg=c.background;bg.backgroundColor=background;c.background=bg;b.configuration=c;b.tintColor=foreground;b.backgroundColor=background;b.layer.cornerRadius=12;b.clipsToBounds=YES;[b setTitleColor:foreground forState:UIControlStateNormal];
-          }
           -(UIButton *)button:(NSString *)title action:(SEL)action {
-              UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration *c=[UIButtonConfiguration filledButtonConfiguration];c.cornerStyle=UIButtonConfigurationCornerStyleLarge;c.contentInsets=NSDirectionalEdgeInsetsMake(10,15,10,15);b.configuration=c;[self paintButton:b background:SW2NSurface() foreground:UIColor.whiteColor];[b setTitle:title forState:UIControlStateNormal];if(action)[b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];[b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;return b;
+              UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; [b setTitle:title forState:UIControlStateNormal];
+              [b setTitleColor:[UIColor colorWithRed:.78 green:.88 blue:1 alpha:1] forState:UIControlStateNormal];
+              b.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]; b.titleLabel.adjustsFontSizeToFitWidth=YES; b.titleLabel.minimumScaleFactor=.65;
+              b.backgroundColor=[UIColor colorWithRed:.14 green:.20 blue:.29 alpha:1]; b.layer.cornerRadius=9;
+              b.contentEdgeInsets=UIEdgeInsetsMake(9,8,9,8); [b.heightAnchor constraintGreaterThanOrEqualToConstant:40].active=YES;
+              [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside]; return b;
           }
+          -(WKWebView *)webViewWithConfiguration:(WKWebViewConfiguration *)config {
+              if(!config) {
+                  config=[WKWebViewConfiguration new]; config.websiteDataStore=WKWebsiteDataStore.defaultDataStore;
+                  config.defaultWebpagePreferences.preferredContentMode=WKContentModeDesktop;
+                  config.allowsInlineMediaPlayback=YES; config.mediaTypesRequiringUserActionForPlayback=WKAudiovisualMediaTypeNone;
+                  WKUserScript *script=[[WKUserScript alloc] initWithSource:CLCloudBridgeScript() injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+                  [config.userContentController addUserScript:script];
+              }
+              WKWebView *w=[[CLCloudWebView alloc] initWithFrame:CGRectZero configuration:config];
+              w.navigationDelegate=self; w.UIDelegate=self; w.translatesAutoresizingMaskIntoConstraints=NO; w.backgroundColor=UIColor.blackColor;
+              w.scrollView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentNever;
+              [self.body addSubview:w]; [NSLayoutConstraint activateConstraints:@[[w.topAnchor constraintEqualToAnchor:self.body.topAnchor],[w.bottomAnchor constraintEqualToAnchor:self.body.bottomAnchor],[w.leadingAnchor constraintEqualToAnchor:self.body.leadingAnchor],[w.trailingAnchor constraintEqualToAnchor:self.body.trailingAnchor]]]; return w;
+          }
+          -(WKWebView *)active { return self.popup ?: (self.testing?self.tester:self.game); }
           -(void)viewDidLoad {
               [super viewDidLoad]; self.view.backgroundColor=[UIColor colorWithRed:.055 green:.085 blue:.135 alpha:1];
               self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark; self.snapshot=@[@NO,@0,@0,@0,@0,@0,@0,@0];
@@ -3124,14 +3140,11 @@ jobs:
               CFTimeInterval _nextDirection;
               BOOL _catalogLoaded,_activeConfirmed;
           }
+          -(void)paintButton:(UIButton *)b background:(UIColor *)background foreground:(UIColor *)foreground {
+              UIButtonConfiguration *c=b.configuration?:[UIButtonConfiguration filledButtonConfiguration];c.baseBackgroundColor=background;c.baseForegroundColor=foreground;UIBackgroundConfiguration *bg=c.background;bg.backgroundColor=background;c.background=bg;b.configuration=c;b.tintColor=foreground;b.backgroundColor=background;b.layer.cornerRadius=12;b.clipsToBounds=YES;[b setTitleColor:foreground forState:UIControlStateNormal];
+          }
           -(UIButton *)button:(NSString *)title action:(SEL)action {
-              UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-              b.configuration=[UIButtonConfiguration filledButtonConfiguration];
-              b.configuration.cornerStyle=UIButtonConfigurationCornerStyleLarge;
-              b.configuration.baseBackgroundColor=SW2NSurface();
-              b.configuration.baseForegroundColor=UIColor.whiteColor;
-              [b setTitle:title forState:UIControlStateNormal]; if(action)[b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-              [b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES; return b;
+              UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];UIButtonConfiguration *c=[UIButtonConfiguration filledButtonConfiguration];c.cornerStyle=UIButtonConfigurationCornerStyleLarge;c.contentInsets=NSDirectionalEdgeInsetsMake(10,15,10,15);b.configuration=c;[self paintButton:b background:SW2NSurface() foreground:UIColor.whiteColor];[b setTitle:title forState:UIControlStateNormal];if(action)[b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];[b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;return b;
           }
           -(void)viewDidLoad {
               [super viewDidLoad]; self.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
@@ -4147,8 +4160,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="30.0"
-          info["CFBundleShortVersionString"]="30.0"
+          info["CFBundleVersion"]="30.1"
+          info["CFBundleShortVersionString"]="30.1"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4239,7 +4252,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v30-experience
+          name: Moonlight-SW2-v30-1-experience
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
