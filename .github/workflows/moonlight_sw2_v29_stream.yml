@@ -520,18 +520,19 @@ jobs:
           use crate::{cloudmatch, gfn::{GfnService, ServiceError, SessionCreateOutcome, TokenPurpose}, settings::SettingsStore, streamer::StreamerService};
           use serde_json::{Value,json};
           use std::path::PathBuf;
-          pub struct Account { service: GfnService, settings: Value, pending: Option<String> }
+          pub struct Account { service: GfnService, settings: Value, pending: Option<String>, original_save_bandwidth: Option<Value>, adaptive_requested: bool }
           fn error(code: &'static str, message: impl Into<String>) -> ServiceError { ServiceError { code, message: message.into() } }
           impl Account {
               pub fn new(dir: PathBuf) -> Result<Self,String> {
                   std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
                   let mut settings=SettingsStore::load(Some(dir.clone())).map_err(|e|e.to_string())?.all();
+                  let original_save_bandwidth=settings.get("saveBandwidth").cloned();
                   for (k,v) in json!({"resolution":"1920x1080","fps":60,"maxBitrateMbps":20,
                       "codec":"h264","fallbackCodec":"h264","colorQuality":"8bit_420","enableHdr":false,
-                      "nativeHdrSupported":false,"saveBandwidth":false,"webrtcCompatibilityMode":"off","allianceWebrtcCompatibility":false,
+                      "nativeHdrSupported":false,"webrtcCompatibilityMode":"off","allianceWebrtcCompatibility":false,
                       "microphoneMode":"disabled","nativeCloudGsyncMode":"disabled","enableCloudGsync":false,
                       "frameGeneration":"off","upscaling":"off"}).as_object().unwrap() { settings[k]=v.clone(); }
-                  Ok(Self{service:GfnService::new(dir)?,settings,pending:None})
+                  Ok(Self{service:GfnService::new(dir)?,settings,pending:None,original_save_bandwidth,adaptive_requested:false})
               }
               pub fn call(&mut self, method:&str, params:&Value)->Result<Value,ServiceError> {
                   crate::requests::scope(Default::default(), || self.dispatch(method,params))
@@ -552,11 +553,12 @@ jobs:
                           let hdr=params["hdr"].as_bool().unwrap_or(false);
                           if hdr&&codec!="h265" {return Err(error("invalid_profile","HDR requires HEVC"));}
                           for k in ["resolution","fps","maxBitrateMbps","codec"] {self.settings[k]=params[k].clone();}
-                          self.settings["enableHdr"]=json!(hdr);self.settings["nativeHdrSupported"]=json!(hdr);self.settings["colorQuality"]=json!(if hdr{"10bit_420"}else{"8bit_420"});self.settings["saveBandwidth"]=json!(params["adaptive"].as_bool().unwrap_or(false));
+                          self.settings["enableHdr"]=json!(hdr);self.settings["nativeHdrSupported"]=json!(hdr);self.settings["colorQuality"]=json!(if hdr{"10bit_420"}else{"8bit_420"});self.adaptive_requested=params["adaptive"].as_bool().unwrap_or(false);
+                          if self.adaptive_requested {self.settings["saveBandwidth"]=json!(true);} else if let Some(value)=&self.original_save_bandwidth {self.settings["saveBandwidth"]=value.clone();} else if let Some(obj)=self.settings.as_object_mut() {obj.remove("saveBandwidth");}
                           self.dispatch("profile.get",&json!({}))
                       },
                       "profile.get"=>Ok(json!({"resolution":self.settings["resolution"],"fps":self.settings["fps"],
-                          "codec":self.settings["codec"],"maxBitrateMbps":self.settings["maxBitrateMbps"],"hdr":self.settings["enableHdr"],"adaptive":self.settings["saveBandwidth"]})),
+                          "codec":self.settings["codec"],"maxBitrateMbps":self.settings["maxBitrateMbps"],"hdr":self.settings["enableHdr"],"adaptive":self.adaptive_requested})),
                       "auth.providers.list"=>self.service.providers(),
                       "auth.device.start"=>self.service.start_device_login(params),
                       "auth.device.poll"=>self.service.poll_device_login(params),
@@ -1472,7 +1474,7 @@ jobs:
           @property(nonatomic,strong) NSDate *lastStats;
           @property(nonatomic,strong) UISwitch *audioSwitch;
           @property(nonatomic,strong) UISwitch *optimizeSwitch;
-          @property(nonatomic,strong) UISwitch *adaptiveSwitch;
+          @property(nonatomic,strong) UISwitch *adaptiveSwitch,*nativeHDRSwitch;
           @property(nonatomic,strong) UIButton *codecButton;
           @property(nonatomic,strong) UILabel *adaptiveLabel;
           @property(nonatomic,strong) NSDate *poorSince;
@@ -1660,7 +1662,7 @@ jobs:
               self.overlayStats=nil; self.lastStats=nil; self.qualityLabel=nil; self.bitrateLabel=nil; self.bitrateSlider=nil;
               self.resolutionButton=nil; self.fpsButton=nil; self.qualitySwitch=nil; self.audioSwitch=nil;
               self.mapSourceButton=nil; self.mapTargetButton=nil;
-              self.optimizeSwitch=nil; self.adaptiveSwitch=nil; self.codecButton=nil; self.adaptiveLabel=nil;
+              self.optimizeSwitch=nil; self.adaptiveSwitch=nil; self.nativeHDRSwitch=nil; self.codecButton=nil; self.adaptiveLabel=nil;
               self.gameRumbleSwitch=nil; self.gameRumbleLabel=nil; self.rumbleModeButton=nil; self.rumbleStrengthLabel=nil;
               self.badge.hidden=NO; self.lockedUntilNeutral=YES;
               [self resetGyroMotion]; self.gyroStatus=nil; self.gyroSettingsLabel=nil; self.gyroModeChoices=nil; self.gyroOutputChoices=nil; self.gyroOutputStatus=nil; self.gyroAxisXButton=nil; self.gyroAxisYButton=nil;
@@ -1790,7 +1792,7 @@ jobs:
               self.audioSwitch.on=q[@"pcAudio"]?[q[@"pcAudio"] boolValue]:self.config.playAudioOnPC;
               [self.resolutionButton setTitle:[NSString stringWithFormat:@"%@ × %@",q[@"width"],q[@"height"]] forState:UIControlStateNormal];
               self.optimizeSwitch.on=q[@"optimize"]?[q[@"optimize"] boolValue]:self.config.optimizeGameSettings;
-              self.adaptiveSwitch.on=[q[@"adaptive"] boolValue];
+              self.adaptiveSwitch.on=[q[@"adaptive"] boolValue];self.nativeHDRSwitch.on=[q[@"hdr"] boolValue];
               NSString *codec=q[@"codec"] ?: @"auto";
               [self.codecButton setTitle:[codec isEqualToString:@"hevc"]?CLText(@"Codec: HEVC bevorzugt"):([codec isEqualToString:@"h264"]?@"Codec: H.264":(self.nativeCloudQuality?@"Codec: Auto":CLText(@"Codec: Moonlight-Standard"))) forState:UIControlStateNormal];
               self.adaptiveLabel.text=CLText(self.networkMessage) ?: CLText(@"Bei anhaltenden Netzwerkproblemen kann die Bitrate für den nächsten Stream gesenkt werden.");
@@ -1803,6 +1805,7 @@ jobs:
           -(void)changeOptimize:(UISwitch *)sender {
               self.quality[@"optimize"]=@(sender.on); [self saveQuality];
           }
+          -(void)changeNativeHDR:(UISwitch *)sender {self.quality[@"hdr"]=@(sender.on);if(sender.on)self.quality[@"codec"]=@"hevc";[self saveQuality];}
           -(void)changeAdaptive:(UISwitch *)sender {
               self.quality[@"adaptive"]=@(sender.on); [self saveQuality];
           }
@@ -1911,12 +1914,12 @@ jobs:
               if(@available(iOS 14.0,*)) {
                   NSMutableArray *options=[NSMutableArray array];
                   for(NSArray *pair in @[@[@"auto",self.nativeCloudQuality?@"Auto":CLText(@"Moonlight-Standard")],@[@"hevc",CLText(@"HEVC bevorzugen (H.264-Fallback)")],@[@"h264",@"H.264"]]) {
-                      [options addObject:[UIAction actionWithTitle:pair[1] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"codec"]=pair[0]; [ss saveQuality]; }]];
+                      [options addObject:[UIAction actionWithTitle:pair[1] image:nil identifier:nil handler:^(UIAction *a){ CLSwitch2Stream *ss=weakSelf; ss.quality[@"codec"]=pair[0];if(ss.nativeCloudQuality&&[pair[0] isEqual:@"h264"])ss.quality[@"hdr"]=@NO; [ss saveQuality]; }]];
                   }
                   self.codecButton.menu=[UIMenu menuWithTitle:CLText(@"Video-Codec für nächsten Stream") children:options]; self.codecButton.showsMenuAsPrimaryAction=YES;
               }
               [stack addArrangedSubview:self.codecButton];
-              if(self.nativeCloudQuality){[self refreshQuality];return;}
+              if(self.nativeCloudQuality){self.nativeHDRSwitch=[UISwitch new];[self.nativeHDRSwitch addTarget:self action:@selector(changeNativeHDR:) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:[self switchRow:@"HDR (experimental)" control:self.nativeHDRSwitch]];self.adaptiveSwitch=[UISwitch new];[self.adaptiveSwitch addTarget:self action:@selector(changeAdaptive:) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:[self switchRow:@"Auto bitrate" control:self.adaptiveSwitch]];[self refreshQuality];return;}
               self.optimizeSwitch=[UISwitch new]; [self.optimizeSwitch addTarget:self action:@selector(changeOptimize:) forControlEvents:UIControlEventValueChanged];
               [stack addArrangedSubview:[self switchRow:CLText(@"PC-Auflösung anpassen") control:self.optimizeSwitch]];
               self.adaptiveSwitch=[UISwitch new]; [self.adaptiveSwitch addTarget:self action:@selector(changeAdaptive:) forControlEvents:UIControlEventValueChanged];
@@ -3091,7 +3094,7 @@ jobs:
               UIButton *_primary,*_browser,*_more,*_exit,*_resumeExisting;
               UICollectionView *_table; UISearchBar *_search; UIView *_video; UIStackView *_libraryStack; UILabel *_liveHUD; UIButton *_liveExit,*_signOut;
               NSTimer *_authTimer; dispatch_source_t _mediaTimer;
-              BOOL _busy,_closing,_signedIn,_playing,_allocating;
+              BOOL _busy,_closing,_signedIn,_playing,_allocating;CFTimeInterval _allocationPollStarted;NSUInteger _allocationPolls;
               NSUInteger _frameCount,_audioCount,_inputCount,_wireVideo,_wireAudio,_wireOther; CFTimeInterval _connectedAt;
               SW2NativeAudio *_audio; CLSwitch2Stream *_pad;
               UIButton *_qualityButton,*_padButton;
@@ -3576,13 +3579,14 @@ jobs:
               }];
           }
           -(void)allocate:(NSDictionary *)p {
-              _allocating=YES; [self syncLibraryChrome]; _resumeExisting.hidden=YES; _qualityButton.enabled=NO; _status.text=@"Requesting cloud session…";_signOut.hidden=YES;_table.hidden=YES;_search.hidden=YES;_more.hidden=YES;_primary.hidden=YES;
+              _allocationPollStarted=CACurrentMediaTime();_allocationPolls=0;_allocating=YES; [self syncLibraryChrome]; _resumeExisting.hidden=YES; _qualityButton.enabled=NO; _status.text=@"Requesting cloud session…";_signOut.hidden=YES;_table.hidden=YES;_search.hidden=YES;_more.hidden=YES;_primary.hidden=YES;
               // Keep ownership on the worker even if the user taps Exit during allocation.
               [self setBusy:YES];
               NSDictionary *q=[self quality];NSString *codec=(![q[@"codec"] isEqual:@"h264"]&&VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC))?@"h265":@"h264";
               NSInteger limit=MAX(2,MIN(60,[q[@"mbps"] integerValue]));NSInteger learned=[NSUserDefaults.standardUserDefaults integerForKey:@"SW2AdaptiveRecommendation"];BOOL adaptive=[q[@"adaptive"] boolValue];_adaptiveTarget=adaptive&&learned>0?MAX(8,MIN(limit,learned)):limit;_badNetworkSamples=0;_goodNetworkSamples=0;
               BOOL hdr=[q[@"hdr"] boolValue]&&VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);if(hdr)codec=@"h265";
               NSDictionary *profile=@{@"resolution":[NSString stringWithFormat:@"%@x%@",q[@"width"],q[@"height"]],@"fps":q[@"fps"],@"maxBitrateMbps":@(_adaptiveTarget),@"codec":codec,@"hdr":@(hdr),@"adaptive":@(adaptive)};
+              _profile.hidden=NO;_profile.text=[NSString stringWithFormat:@"Request · %@ · %@ FPS · %@ Mbit/s · %@ · HDR %@ · Auto %@",profile[@"resolution"],profile[@"fps"],profile[@"maxBitrateMbps"],codec,hdr?@"on":@"off",adaptive?@"on":@"off"];
               dispatch_async(_work,^{ @autoreleasepool {
                   NSDictionary *set=[self rpc:@"profile.set" params:profile];
                   if(![set[@"ok"] boolValue]){dispatch_async(dispatch_get_main_queue(),^{[self setBusy:NO];if(!self->_closing)[self showFailure:SW2NError(set,@"Quality")];});return;}
@@ -3596,7 +3600,7 @@ jobs:
               }});
           }
           -(void)pollAllocation {
-              if(_closing)return;
+              if(_closing)return;if(!_allocationPollStarted){_allocationPollStarted=CACurrentMediaTime();_allocationPolls=0;}_allocationPolls++;
               [self setBusy:YES];
               dispatch_async(_work,^{ @autoreleasepool {
                   NSDictionary *r=[self rpc:@"session.poll" params:self->_owned?:@{}]; NSDictionary *s=SW2NDict(SW2NDict(r[@"result"])[@"session"]);
@@ -3606,7 +3610,8 @@ jobs:
                       if(![r[@"ok"] boolValue]||!s.count||[s[@"status"] integerValue]==7){[self showFailure:SW2NError(r,@"Session ended")];return;}
                       if([SW2NStr(s[@"transportMode"]) isEqualToString:@"webrtc"]){[self showFailure:@"Server negotiated WebRTC, not native NVST."];return;}
                       if(ready){[self connectMedia];return;}
-                      self->_status.text=[NSString stringWithFormat:@"Cloud session · %@ · queue %@",SW2NStr(s[@"phase"]),[s[@"queuePosition"] isKindOfClass:NSNumber.class]?s[@"queuePosition"]:@"–"];
+                      NSUInteger elapsed=(NSUInteger)MAX(0,CACurrentMediaTime()-self->_allocationPollStarted);self->_status.text=[NSString stringWithFormat:@"Cloud session · %@ · queue %@\nStatus %@ · endpoints %lu · poll %lu · %lus",SW2NStr(s[@"phase"]),[s[@"queuePosition"] isKindOfClass:NSNumber.class]?s[@"queuePosition"]:@"–",s[@"status"]?:@"–",(unsigned long)SW2NArray(s[@"rtspsEndpoints"]).count,(unsigned long)self->_allocationPolls,(unsigned long)elapsed];
+                      [self->_primary setTitle:@"Cancel allocation and exit" forState:UIControlStateNormal];self->_primary.hidden=NO;
                       dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),dispatch_get_main_queue(),^{[self pollAllocation];});
                   });
               }});
@@ -3630,7 +3635,7 @@ jobs:
                           return;
                       }
                       if(self->_launchGameID.length){NSUserDefaults *d=NSUserDefaults.standardUserDefaults;NSMutableArray *recent=[[d arrayForKey:@"SW2Recent"] mutableCopy]?:[NSMutableArray array];[recent removeObject:self->_launchGameID];[recent insertObject:self->_launchGameID atIndex:0];while(recent.count>12)[recent removeLastObject];[d setObject:recent forKey:@"SW2Recent"];}
-                      self->_effective=SW2NDict(SW2NDict(r[@"result"])[@"profile"]);self->_status.text=@"Connected · waiting for video and audio";self->_playing=YES;self->_allocating=NO;self->_connectedAt=CACurrentMediaTime();self->_lastVideoAt=self->_connectedAt;self->_recovering=NO;self->_libraryStack.hidden=YES;self->_video.hidden=NO;self->_liveHUD.hidden=NO;self->_liveExit.hidden=NO;self->_inputMode.hidden=NO;[self updateInputMode];self->_liveHUD.text=@"Connected · waiting for media";[self.view layoutIfNeeded];[self bindPhysicalInput];[self startMedia];
+                      self->_effective=SW2NDict(SW2NDict(r[@"result"])[@"profile"]);self->_status.text=@"Connected · waiting for video and audio";self->_playing=YES;self->_allocating=NO;self->_allocationPollStarted=0;self->_connectedAt=CACurrentMediaTime();self->_lastVideoAt=self->_connectedAt;self->_recovering=NO;self->_libraryStack.hidden=YES;self->_video.hidden=NO;self->_liveHUD.hidden=NO;self->_liveExit.hidden=NO;self->_inputMode.hidden=NO;[self updateInputMode];self->_liveHUD.text=@"Connected · waiting for media";[self.view layoutIfNeeded];[self bindPhysicalInput];[self startMedia];
                   });
               }});
           }
@@ -4115,8 +4120,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="29.1"
-          info["CFBundleShortVersionString"]="29.1"
+          info["CFBundleVersion"]="29.2"
+          info["CFBundleShortVersionString"]="29.2"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4207,7 +4212,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v29-1-stream-test
+          name: Moonlight-SW2-v29-2-allocation-test
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
