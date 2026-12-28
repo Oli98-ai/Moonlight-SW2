@@ -594,6 +594,7 @@ jobs:
                           Ok(json!({"accepted":outcome==SessionCreateOutcome::HandedOff}))
                       },
                       "session.active.get"=>self.service.active_session(),
+                      "session.remote.list"=>self.service.remote_sessions(&json!({}),&self.settings),
                       "session.poll"=>self.service.poll_session(params),
                       "session.stop"=>{
                           if let Some(id)=self.pending.clone() {
@@ -3590,14 +3591,46 @@ jobs:
               dispatch_async(_work,^{ @autoreleasepool {
                   NSDictionary *set=[self rpc:@"profile.set" params:profile];
                   if(![set[@"ok"] boolValue]){dispatch_async(dispatch_get_main_queue(),^{[self setBusy:NO];if(!self->_closing)[self showFailure:SW2NError(set,@"Quality")];});return;}
-                  NSDictionary *r=[self rpc:@"session.create" params:p]; NSDictionary *s=SW2NDict(SW2NDict(r[@"result"])[@"session"]);
+                  NSDictionary *r=[self rpc:@"session.create" params:p];NSDictionary *discovery=nil;
+                  NSString *code=SW2NStr(SW2NDict(r[@"error"])[@"code"]);
+                  if([@[@"session_allocation_recovery_required",@"session_cleanup_pending",@"session_allocation_unresolved"] containsObject:code]){
+                      dispatch_async(dispatch_get_main_queue(),^{if(!self->_closing)self->_status.text=@"Checking previous cloud allocation…";});
+                      // This is the upstream authenticated recovery path; never delete the journal or invent a session ID.
+                      discovery=[self rpc:@"session.remote.list" params:@{}];
+                      if([discovery[@"ok"] boolValue]&&![code isEqual:@"session_allocation_unresolved"]&&!self->_closing){
+                          // The first create was rejected before POST. Admission will recheck recovery before any retry.
+                          r=[self rpc:@"session.create" params:p];
+                      }
+                  }
+                  NSDictionary *s=SW2NDict(SW2NDict(r[@"result"])[@"session"]);
                   NSString *sid=SW2NStr(s[@"sessionId"]); NSDictionary *accepted=@{};
                   if([r[@"ok"] boolValue]&&sid.length){ self->_owned=s; accepted=[self rpc:@"session.accept" params:@{@"sessionId":sid,@"accepted":@YES}];}
                   dispatch_async(dispatch_get_main_queue(),^{[self setBusy:NO];if(self->_closing)return;
-                      if(![accepted[@"ok"] boolValue]||![SW2NDict(accepted[@"result"])[@"accepted"] boolValue]){[self showFailure:SW2NError([r[@"ok"] boolValue]?accepted:r,@"Allocation")];return;}
+                      if(![accepted[@"ok"] boolValue]||![SW2NDict(accepted[@"result"])[@"accepted"] boolValue]){if(discovery&&![r[@"ok"] boolValue]){[self showAllocationRecovery:r discovery:discovery];return;}[self showFailure:SW2NError([r[@"ok"] boolValue]?accepted:r,@"Allocation")];return;}
                       [self pollAllocation];
                   });
               }});
+          }
+          -(void)showAllocationRecovery:(NSDictionary *)reply discovery:(NSDictionary *)discovery {
+              if(![discovery[@"ok"] boolValue]){[self showFailure:[NSString stringWithFormat:@"Previous allocation needs recovery. %@. Retry with the original NVIDIA account.",SW2NError(discovery,@"Session discovery")]];return;}
+              NSArray *sessions=SW2NArray(SW2NDict(discovery[@"result"])[@"sessions"]);
+              if(sessions.count!=1){[self showFailure:[NSString stringWithFormat:@"%@ · Recovery found %lu cloud sessions. End any running games in GeForce NOW, then retry. No session was stopped automatically.",SW2NError(reply,@"Allocation"),(unsigned long)sessions.count]];return;}
+              NSDictionary *seat=SW2NDict(sessions.firstObject);NSString *sid=SW2NStr(seat[@"sessionId"]);
+              if(!sid.length){[self showFailure:@"Previous session could not be verified. No session was stopped."];return;}
+              [self showFailure:@"One existing cloud session was found. End it only if you have saved your progress."];
+              UIAlertController *a=[UIAlertController alertControllerWithTitle:@"End previous cloud session?" message:@"This session may be running in another client. Ending it will close the game. Save your progress first." preferredStyle:UIAlertControllerStyleAlert];
+              [a addAction:[UIAlertAction actionWithTitle:@"Keep session" style:UIAlertActionStyleCancel handler:nil]];
+              [a addAction:[UIAlertAction actionWithTitle:@"End session and recover" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+                  self->_status.text=@"Ending the confirmed cloud session…";
+                  [self call:@"session.stop" params:@{@"sessionId":sid} done:^(NSDictionary *stop){
+                      if(![stop[@"ok"] boolValue]||![SW2NDict(stop[@"result"])[@"stopped"] boolValue]){[self showFailure:SW2NError(stop,@"Session cleanup")];return;}
+                      [self call:@"session.remote.list" params:@{} done:^(NSDictionary *check){
+                          if(![check[@"ok"] boolValue]){[self showFailure:SW2NError(check,@"Cleanup verification")];return;}
+                          self->_owned=nil;[self closeNative];
+                      }];
+                  }];
+              }]];
+              if(!self.presentedViewController)[self presentViewController:a animated:YES completion:nil];
           }
           -(void)pollAllocation {
               if(_closing)return;if(!_allocationPollStarted){_allocationPollStarted=CACurrentMediaTime();_allocationPolls=0;}_allocationPolls++;
@@ -4120,8 +4153,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="29.2"
-          info["CFBundleShortVersionString"]="29.2"
+          info["CFBundleVersion"]="29.3"
+          info["CFBundleShortVersionString"]="29.3"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4212,7 +4245,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v29-2-allocation-test
+          name: Moonlight-SW2-v29-3-recovery-test
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
