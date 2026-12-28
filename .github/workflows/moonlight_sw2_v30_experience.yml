@@ -3108,6 +3108,7 @@ jobs:
               UIBackgroundTaskIdentifier _backgroundTask;
               UIView *_liveMenu; BOOL _inactive,_recovering,_menuOpen;
               CFTimeInterval _lastVideoAt; NSUInteger _recoveryGeneration;
+              NSUInteger _startupRecoveryAttempts; BOOL _startupWatchdogFired; CFTimeInterval _lastStartupKeyframe,_lastHapticsAttempt;
               NSUInteger _padCaptured,_padAttempts,_padErrors,_mouseEvents,_keyEvents;
               GCMouse *_inputMouse; GCKeyboard *_inputKeyboard;
               SFSafariViewController *_loginSheet; BOOL _diagnosticsOpen,_desktopMouse,_hideStreamButtons,_autoResumeChecked;
@@ -3394,9 +3395,9 @@ jobs:
           -(void)sendPadState {
               NSArray *state;@synchronized(self){state=(_inactive||_menuOpen||_diagnosticsOpen||_systemControl)?@[_padSnapshot.firstObject?:@NO,@0,@0,@0,@0,@0,@0,@0]:_padSnapshot;}
               if(state.count!=8)return;CFTimeInterval now=CACurrentMediaTime();
-              if(!_hapticsSent){const uint8_t enable[]={13,0,0,0,0,1};_hapticsSent=sw2_nvst_send_input(_transport,enable,sizeof(enable),0)==0;}
+              if(!_hapticsSent&&[state[0] boolValue]&&now-_lastHapticsAttempt>=1.0){_lastHapticsAttempt=now;const uint8_t enable[]={13,0,0,0,0,1};_hapticsSent=sw2_nvst_send_input(_transport,enable,sizeof(enable),0)==0;}
               if([state isEqual:_sentPad]&&now-_lastPadSend<.10)return;
-              if(now-_lastPadSend<1.0/120)return;
+              if(now-_lastPadSend<(_sentPad?1.0/120:.10))return;
               int result=sw2_nvst_gamepad(_transport,[state[0] boolValue],[state[1] unsignedShortValue],[state[2] unsignedCharValue],[state[3] unsignedCharValue],[state[4] shortValue],[state[5] shortValue],[state[6] shortValue],[state[7] shortValue],(uint64_t)(MAX(0,now-_connectedAt)*1000000));
               _padAttempts++;if(!result){_sentPad=state;_inputCount++;}else{_padErrors++;}_lastPadSend=now;
           }
@@ -3569,6 +3570,7 @@ jobs:
               }];
           }
           -(void)allocate:(NSDictionary *)p {
+              _startupRecoveryAttempts=0;
               _allocationPollStarted=CACurrentMediaTime();_allocationPolls=0;_allocating=YES; [self syncLibraryChrome]; _resumeExisting.hidden=YES; _qualityButton.enabled=NO; _status.text=@"Requesting cloud session…";_signOut.hidden=YES;_table.hidden=YES;_search.hidden=YES;_more.hidden=YES;_primary.hidden=YES;
               // Keep ownership on the worker even if the user taps Exit during allocation.
               [self setBusy:YES];
@@ -3641,9 +3643,11 @@ jobs:
           -(void)connectMedia {
               _status.text=@"Negotiating native media…"; _video.hidden=YES;[self setBusy:YES];
               dispatch_async(_work,^{ @autoreleasepool {
+                  if(self->_transport){sw2_nvst_abandon(self->_transport);self->_transport=NULL;}
                   self->_transport=sw2_nvst_reserve();
                   NSUInteger endpointCount=SW2NArray(self->_owned[@"rtspsEndpoints"]).count;
                   NSDictionary *r=self->_transport?SW2NReply(sw2_gfn_connect(self->_account,self->_transport,SW2NJSON(@{@"session":self->_owned?:@{}}).UTF8String)):@{@"ok":@NO,@"error":@{@"code":@"reserve_failed"},@"diagnostic":@{@"phase":@"local socket reservation",@"elapsedMs":@0}};
+                  if(![r[@"ok"] boolValue]&&self->_transport){sw2_nvst_abandon(self->_transport);self->_transport=NULL;}
                   dispatch_async(dispatch_get_main_queue(),^{[self setBusy:NO];if(self->_closing)return;
                       if(![r[@"ok"] boolValue]){
                           NSDictionary *d=SW2NDict(r[@"diagnostic"]);
@@ -3653,22 +3657,24 @@ jobs:
                           NSArray *trace=SW2NArray(d[@"trace"]);
                           NSString *details=[trace componentsJoinedByString:@" · "];
                           self->_profile.numberOfLines=0;
-                          self->_profile.text=[NSString stringWithFormat:@"%@\nV30 diagnostic · phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",self->_profile.text?:@"",phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];
+                          self->_profile.text=[NSString stringWithFormat:@"%@\nV30.2 diagnostic · phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",self->_profile.text?:@"",phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];
+                          NSString *code=SW2NStr(SW2NDict(r[@"error"])[@"code"]);
+                          if([@[@"nvst-connect-timeout",@"invalid_params"] containsObject:code]&&self->_owned&&!self->_inactive&&self->_startupRecoveryAttempts==0){self->_startupRecoveryAttempts++;self->_status.text=@"Native connection failed · retrying existing cloud session";[self reconnectCurrent];}
                           return;
                       }
                       if(self->_launchGameID.length){NSUserDefaults *d=NSUserDefaults.standardUserDefaults;NSString *sid=SW2NStr(self->_owned[@"sessionId"]);if(sid.length)[d setObject:@{@"sessionId":sid,@"gameId":self->_launchGameID,@"quality":self->_activeRequest?:@{}} forKey:@"SW2V30LastSession"];NSMutableArray *recent=[[d arrayForKey:@"SW2Recent"] mutableCopy]?:[NSMutableArray array];[recent removeObject:self->_launchGameID];[recent insertObject:self->_launchGameID atIndex:0];while(recent.count>12)[recent removeLastObject];[d setObject:recent forKey:@"SW2Recent"];}
-                      self->_effective=SW2NDict(SW2NDict(r[@"result"])[@"profile"]);self->_status.text=@"Connected · waiting for video and audio";self->_playing=YES;self->_allocating=NO;self->_allocationPollStarted=0;self->_connectedAt=CACurrentMediaTime();self->_lastVideoAt=self->_connectedAt;self->_recovering=NO;self->_libraryStack.hidden=YES;self->_video.hidden=NO;self->_liveHUD.hidden=NO;self->_liveExit.hidden=NO;self->_inputMode.hidden=NO;[self updateInputMode];self->_liveHUD.text=@"Connected · waiting for media";[self.view layoutIfNeeded];[self bindPhysicalInput];[self startMedia];
+                      self->_effective=SW2NDict(SW2NDict(r[@"result"])[@"profile"]);self->_status.text=@"Connected · waiting for video and audio";self->_playing=YES;self->_allocating=NO;self->_allocationPollStarted=0;self->_connectedAt=CACurrentMediaTime();self->_lastVideoAt=self->_connectedAt;self->_startupWatchdogFired=NO;self->_lastStartupKeyframe=0;self->_lastHapticsAttempt=0;self->_recovering=NO;self->_libraryStack.hidden=YES;self->_video.hidden=NO;self->_liveHUD.hidden=NO;self->_liveExit.hidden=NO;self->_inputMode.hidden=NO;[self updateInputMode];self->_liveHUD.text=@"Connected · waiting for media";[self.view layoutIfNeeded];[self bindPhysicalInput];[self startMedia];
                   });
               }});
           }
           -(void)startMedia {
+              if(_mediaTimer){dispatch_source_cancel(_mediaTimer);_mediaTimer=nil;}
               _mediaTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,_work);
               dispatch_source_set_timer(_mediaTimer,dispatch_time(DISPATCH_TIME_NOW,0),2*NSEC_PER_MSEC,1*NSEC_PER_MSEC);
               __weak SW2NativeCloudController *weakSelf=self;
               dispatch_source_set_event_handler(_mediaTimer,^{ @autoreleasepool {
                   SW2NativeCloudController *s=weakSelf;if(!s||!s->_transport)return;
-                  [s drainNativeInput];
-                  [s sendPadState];
+                  if(s->_frameCount){[s drainNativeInput];[s sendPadState];}
                   SW2RumbleView rumble={0};
                   if(sw2_nvst_take_rumble(s->_transport,&rumble)){
                       uint16_t low=rumble.low,high=rumble.high;uint32_t duration=rumble.duration_ms;
@@ -3685,6 +3691,11 @@ jobs:
                   }
                   static const double interval=1.0;
                   CFTimeInterval now=CACurrentMediaTime();
+                  if(!s->_frameCount&&now-s->_connectedAt>=3&&now-s->_lastStartupKeyframe>=3){s->_lastStartupKeyframe=now;sw2_nvst_request_keyframe(s->_transport);}
+                  if(!s->_frameCount&&!s->_startupWatchdogFired&&now-s->_connectedAt>=15){
+                      s->_startupWatchdogFired=YES;CFTimeInterval connected=s->_connectedAt;
+                      dispatch_async(dispatch_get_main_queue(),^{if(s->_closing||s->_inactive||s->_recovering||s->_busy||!s->_playing||s->_connectedAt!=connected||s->_frameCount)return;if(s->_startupRecoveryAttempts==0){s->_startupRecoveryAttempts++;[s reconnectCurrent];}else{s->_status.text=@"No video frames · cloud session retained";}});
+                  }
                   if(now-s->_lastStatsAt>=interval){
                       double elapsed=s->_lastStatsAt?now-s->_lastStatsAt:interval;
                       double fps=(s->_frameCount-s->_previousFrames)/elapsed;NSUInteger audio=s->_audioCount,input=s->_inputCount;
@@ -3839,6 +3850,7 @@ jobs:
           }
           -(void)resumeExistingSession {
               if(_closing||_busy||_playing||!_signedIn)return;
+              _startupRecoveryAttempts=0;
               if(_owned){[self reconnectCurrent];return;}
               _status.text=@"Checking for a running cloud session…";
               [self call:@"session.active.get" params:@{} done:^(NSDictionary *r){
@@ -3880,7 +3892,7 @@ jobs:
               }});
           }
           -(BOOL)inputActive {
-              return _playing&&!_inactive&&!_menuOpen&&!_diagnosticsOpen&&!_systemControl&&!_closing;
+              return _playing&&_frameCount>0&&!_inactive&&!_menuOpen&&!_diagnosticsOpen&&!_systemControl&&!_closing;
           }
           -(BOOL)prefersPointerLocked {return [self inputActive];}
           -(BOOL)canBecomeFirstResponder {return YES;}
@@ -4160,8 +4172,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="30.1"
-          info["CFBundleShortVersionString"]="30.1"
+          info["CFBundleVersion"]="30.2"
+          info["CFBundleShortVersionString"]="30.2"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4252,7 +4264,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v30-1-experience
+          name: Moonlight-SW2-v30-2-stability
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
