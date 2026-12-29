@@ -1,4 +1,4 @@
-name: Build Moonlight SW2 V36 (Color preflight)
+name: Build Moonlight SW2 V37 (HDR display)
 on:
   workflow_dispatch:
     inputs:
@@ -559,6 +559,16 @@ jobs:
                   if (![profileJSON[@"ok"] boolValue] || ![profileJSON[@"result"][@"resolution"] isEqual:@"1920x1080"] || [profileJSON[@"result"][@"hdr"] boolValue]) return 22;
                   char *badHdr=sw2_gfn_call(account,"profile.set","{\"resolution\":\"1920x1080\",\"fps\":60,\"maxBitrateMbps\":35,\"codec\":\"h264\",\"hdr\":true}");if(!badHdr)return 28;NSDictionary *badHdrJSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:badHdr length:strlen(badHdr)] options:0 error:NULL];sw2_nvst_string_free(badHdr);if([badHdrJSON[@"ok"] boolValue])return 29;
                   char *goodHdr=sw2_gfn_call(account,"profile.set","{\"resolution\":\"2560x1440\",\"fps\":60,\"maxBitrateMbps\":50,\"codec\":\"h265\",\"hdr\":true,\"adaptive\":true}");if(!goodHdr)return 30;NSDictionary *goodHdrJSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:goodHdr length:strlen(goodHdr)] options:0 error:NULL];sw2_nvst_string_free(goodHdr);if(![goodHdrJSON[@"ok"] boolValue]||![goodHdrJSON[@"result"][@"hdr"] boolValue]||![goodHdrJSON[@"result"][@"adaptive"] boolValue]||![goodHdrJSON[@"result"][@"colorQuality"] isEqual:@"10bit_420"])return 31;
+                  for(int available=0;available<=1;available++){
+                      NSDictionary *caps=available?capsJSON:SW2RuntimeCapabilities(YES,YES,NO,NO,YES);
+                      NSData *bytes=[NSJSONSerialization dataWithJSONObject:@{@"runtimeCapabilities":caps} options:0 error:NULL];NSString *request=[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+                      char *raw=sw2_gfn_call(account,"profile.preflight",request.UTF8String);if(!raw)return 38;
+                      NSDictionary *reply=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:NULL];sw2_nvst_string_free(raw);
+                      NSDictionary *effective=reply[@"result"][@"profile"],*wire=reply[@"result"][@"hdrRequest"];
+                      if(![reply[@"ok"] boolValue]||[effective[@"enableHdr"] boolValue]!=(available!=0)||![effective[@"colorQuality"] isEqual:(available?@"10bit_420":@"8bit_420")])return 39;
+                      if([wire[@"mode"] intValue]!=available||[wire[@"monitorMode"] intValue]!=available)return 40;
+                      if(available){if(![wire[@"displayFlags"] isEqual:@1])return 41;}else if(wire[@"displayFlags"]!=NSNull.null||wire[@"displayData"]!=NSNull.null)return 42;
+                  }
                   char *sdr10=sw2_gfn_call(account,"profile.set","{\"resolution\":\"2560x1440\",\"fps\":60,\"maxBitrateMbps\":50,\"codec\":\"h265\",\"hdr\":false,\"colorQuality\":\"10bit_420\",\"adaptive\":true}");if(!sdr10)return 34;NSDictionary *sdr10JSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:sdr10 length:strlen(sdr10)] options:0 error:NULL];sw2_nvst_string_free(sdr10);if(![sdr10JSON[@"ok"] boolValue]||[sdr10JSON[@"result"][@"hdr"] boolValue]||![sdr10JSON[@"result"][@"colorQuality"] isEqual:@"10bit_420"])return 35;
                   char *sdrAgain=sw2_gfn_call(account,"profile.set","{\"resolution\":\"2560x1440\",\"fps\":60,\"maxBitrateMbps\":50,\"codec\":\"h265\",\"hdr\":false,\"adaptive\":true}");if(!sdrAgain)return 32;NSDictionary *sdrAgainJSON=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:sdrAgain length:strlen(sdrAgain)] options:0 error:NULL];sw2_nvst_string_free(sdrAgain);NSDictionary *sdr=sdrAgainJSON[@"result"];if(![sdrAgainJSON[@"ok"] boolValue]||[sdr[@"hdr"] boolValue]||![sdr[@"resolution"] isEqual:@"2560x1440"]||![sdr[@"codec"] isEqual:@"h265"]||[sdr[@"maxBitrateMbps"] integerValue]!=50||[sdr[@"fps"] integerValue]!=60||![sdr[@"adaptive"] boolValue]||![sdr[@"colorQuality"] isEqual:@"8bit_420"])return 33;
                   char *invalid=sw2_gfn_call(account,"not.a.method","{}");
@@ -652,7 +662,7 @@ jobs:
                           "codec":self.settings["codec"],"maxBitrateMbps":self.settings["maxBitrateMbps"],"hdr":self.settings["enableHdr"],"colorQuality":self.settings["colorQuality"],"adaptive":self.adaptive_requested})),
                       "profile.preflight"=>{
                           let (s,fallbacks)=self.color_preflight(&params["runtimeCapabilities"])?;
-                          Ok(json!({"profile":{"codec":s["codec"],"resolution":s["resolution"],"fps":s["fps"],"colorQuality":s["colorQuality"],"enableHdr":s["enableHdr"]},"fallbacks":fallbacks}))
+                          Ok(json!({"profile":{"codec":s["codec"],"resolution":s["resolution"],"fps":s["fps"],"colorQuality":s["colorQuality"],"enableHdr":s["enableHdr"]},"fallbacks":fallbacks,"hdrRequest":cloudmatch::sw2_hdr_request_preview(&s)}))
                       },
                       "auth.providers.list"=>self.service.providers(),
                       "auth.device.start"=>self.service.start_device_login(params),
@@ -789,6 +799,9 @@ jobs:
                   let selected_color=match selected["colorQuality"].as_str(){Some("10bit_420")=>"10bit_420",Some("8bit_420")=>"8bit_420",_=>"unknown"};
                   let selected_hdr=match selected["enableHdr"].as_bool(){Some(true)=>"on",Some(false)=>"off",None=>"unknown"};
                   crate::signaling_io::trace(format!("allocation-color:{selected_color}/hdr:{selected_hdr}"));
+                  let evidence=&params["session"]["sw2HdrEvidence"];
+                  let mode=|key:&str|evidence[key].as_i64().map(|n|n.to_string()).unwrap_or_else(||"absent".into());
+                  crate::signaling_io::trace(format!("cloud-hdr:session:{}/monitor:{}/echo-monitor:{}/echo-request:{}/echo-display-flags:{}",mode("sessionMode"),mode("serverMonitorMode"),mode("echoMonitorMode"),mode("echoRequestMode"),mode("echoDisplayFlags")));
                   crate::signaling_io::trace(format!("local-caps:present:{}/hdr:{}",caps.is_object(),caps["nativeHdrSupported"]==true));
                   if caps.is_object(){crate::signaling_io::trace(format!("local-backend:available:{:?}",caps["videoBackends"][0]["available"].as_bool()));}
                   let context=a.prepare(&params).map_err(|e|{
@@ -930,6 +943,22 @@ jobs:
           old='        settings["hdrDowngrade"] = json!("game-unsupported");'
           assert s.count(old)==1
           s=s.replace(old,old+'\n        settings["colorQuality"] = json!("8bit_420");')
+          # Explicit HDR10/EDR display capability, matching the documented OpenNOW Electron request.
+          # Keep native transport, trueHdr, luminance defaults and all SDR requests unchanged.
+          old='        "clientDisplayHdrCapabilities":null,'
+          assert s.count(old)==1
+          s=s.replace(old,'        "clientDisplayHdrCapabilities":if hdr { json!({"version":1,"hdrEdrSupportedFlagsInUint32":1,"staticMetadataDescriptorId":0}) } else { Value::Null },')
+          old='fn valid_webrtc_endpoint(value: &Value) -> bool {'
+          assert s.count(old)==1
+          s=s.replace(old,'''pub(crate) fn sw2_hdr_request_preview(settings: &Value) -> Value {
+              let body=build_create_body("0", &json!({}), settings, "preview");
+              let r=&body["sessionRequestData"];
+              json!({"mode":r["sdrHdrMode"],"monitorMode":r["clientRequestMonitorSettings"][0]["sdrHdrMode"],"displayFlags":r["clientDisplayHdrCapabilities"]["hdrEdrSupportedFlagsInUint32"],"displayData":r["clientRequestMonitorSettings"][0]["displayData"]})
+          }
+          '''+old)
+          old='        "negotiatedStreamProfile":negotiated,'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n        "sw2HdrEvidence":json!({"sessionMode":value_i64(&session["sdrHdrMode"]),"serverMonitorMode":value_i64(&session["monitorSettings"][0]["sdrHdrMode"]),"echoMonitorMode":value_i64(&monitor["sdrHdrMode"]),"echoRequestMode":value_i64(&session["sessionRequestData"]["sdrHdrMode"]),"echoDisplayFlags":value_i64(&session["sessionRequestData"]["clientDisplayHdrCapabilities"]["hdrEdrSupportedFlagsInUint32"])}),')
           p.write_text(s)
           SW2_EOF
           echo 'AAAAAWdCwAraEJsBEAAAAwAQAAADACjxImoAAAABaM4PyAAAAQYF//9P3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVibG9jaz0wOjA6MCBhbmFseXNlPTA6MCBtZT1kaWEgc3VibWU9MCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MCA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0wIHRocmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTAgd2VpZ2h0cD0wIGtleWludD0yNTAga2V5aW50X21pbj0xIHNjZW5lY3V0PTAgaW50cmFfcmVmcmVzaD0wIHJjPWNyZiBtYnRyZWU9MCBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0wAIAAAAFliIQ6EYoAAjFxwABDyjgACAXJycnXXXXXXXXXXXXg' | base64 -D > adapter/fixture.h264
@@ -2469,7 +2498,7 @@ jobs:
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V36" size:21 strong:YES];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V37" size:21 strong:YES];
               UIButton *close=[self overlayButton:CLText(@"Fertig") action:@selector(closeOverlay)];
               UIButton *back=[self overlayButton:CLText(@"Stream-Menü") action:@selector(leaveLibrary)];
               UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,back,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
@@ -3751,7 +3780,7 @@ jobs:
                       NSDictionary *caps=SW2DeviceCapabilities(outputHDR,YES);createParams[@"runtimeCapabilities"]=caps;
                       NSDictionary *pre=[self rpc:@"profile.preflight" params:@{@"runtimeCapabilities":caps}];
                       NSDictionary *preResult=SW2NDict(pre[@"result"]),*effective=SW2NDict(preResult[@"profile"]);
-                      NSString *report=[NSString stringWithFormat:@"Main10 probe: %@ · effective: %@ / HDR %@ · fallback: %@",caps[@"sw2Main10Probe"]?:@{},effective[@"colorQuality"]?:@"unknown",effective[@"enableHdr"]?:@"unknown",preResult[@"fallbacks"]?:@[]];
+                      NSString *report=[NSString stringWithFormat:@"Main10 probe: %@ · effective: %@ / HDR %@ · fallback: %@ · CloudMatch request: %@",caps[@"sw2Main10Probe"]?:@{},effective[@"colorQuality"]?:@"unknown",effective[@"enableHdr"]?:@"unknown",preResult[@"fallbacks"]?:@[],preResult[@"hdrRequest"]?:@{}];
                       dispatch_async(dispatch_get_main_queue(),^{self->_preflightReport=report;self->_allocationProfile=effective;});
                       if(![pre[@"ok"] boolValue]){dispatch_async(dispatch_get_main_queue(),^{[self setBusy:NO];if(!self->_closing)[self showFailure:SW2NError(pre,@"Color preflight")];});return;}
                   }
@@ -3839,7 +3868,7 @@ jobs:
                           NSArray *trace=SW2NArray(d[@"trace"]);
                           NSString *details=[trace componentsJoinedByString:@" · "];
                           self->_profile.numberOfLines=0;
-                          self->_lastPhaseReport=[NSString stringWithFormat:@"Native transport · %@ | phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",SW2NError(r,@"Connect"),phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];self->_profile.text=[NSString stringWithFormat:@"V36 diagnostic\n%@",self->_lastPhaseReport];
+                          self->_lastPhaseReport=[NSString stringWithFormat:@"Native transport · %@ | phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",SW2NError(r,@"Connect"),phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];self->_profile.text=[NSString stringWithFormat:@"V37 diagnostic\n%@",self->_lastPhaseReport];
                           NSString *code=SW2NStr(SW2NDict(r[@"error"])[@"code"]);
                           if([code isEqual:@"sdr8_profile_mismatch"]){self->_hdrFallbackReport=[NSString stringWithFormat:@"%@ SDR8 not accepted by existing allocation. A new session is required.",self->_hdrFallbackReport?:@""];[self showFailure:@"Existing cloud session retained its color profile. End and restart in SDR8 or keep the game."];return;}
                           if([@[@"nvst-startup-timeout",@"nvst-connect-timeout",@"nvst-rtsp-failed",@"nvst-color-mismatch",@"invalid_params",@"unsupported_profile",@"streamer_backend_unavailable",@"streamer_color_unavailable",@"streamer_codec_unavailable",@"streamer_mode_unavailable"] containsObject:code]&&[self trySDRFallback:code])return;
@@ -4002,9 +4031,9 @@ jobs:
               }else if(_streamPage==4){NSMutableArray *views=[NSMutableArray arrayWithObject:SW2NLabel(@"Session",20,UIFontWeightBold,UIColor.whiteColor)];if(_playing){UIButton *library=[self streamButton:@"Back to library · keep game" icon:@"books.vertical" action:@selector(detachToLibrary)];[focus addObject:library];[views addObject:library];UIButton *resume=[self streamButton:@"Reconnect same session" icon:@"arrow.clockwise" action:@selector(reconnectCurrent)];UIButton *end=[self streamButton:@"End game…" icon:@"power" action:@selector(confirmEnd)];[self paintButton:end background:SW2NInk() foreground:UIColor.systemRedColor];[focus addObjectsFromArray:@[resume,end]];[views addObjectsFromArray:@[resume,end]];}else if(_signedIn){UIButton *resume=[self streamButton:@"Resume existing session" icon:@"play.fill" action:@selector(streamResumeExisting)];[focus addObject:resume];[views addObject:resume];}BOOL on=![NSUserDefaults.standardUserDefaults objectForKey:@"SW2AutoResume"]||[NSUserDefaults.standardUserDefaults boolForKey:@"SW2AutoResume"];UIButton *autoResume=[self streamButton:on?@"On":@"Off" icon:nil action:@selector(streamAutoResumeToggle)];[focus addObject:autoResume];[views addObject:[self streamRow:@"Auto resume" button:autoResume]];[content addObject:[self streamSection:views]];
               }else if(_streamPage==5){UIButton *gyro=[self streamButton:_pad.gyroEnabled?@"On":@"Off" icon:nil action:@selector(streamGyroToggle)];UIButton *advanced=[self streamButton:@"Calibration, axes & sensitivity" icon:@"slider.horizontal.3" action:@selector(openGyroSettings)];[focus addObjectsFromArray:@[gyro,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Gyro",20,UIFontWeightBold,UIColor.whiteColor),[self streamRow:@"Gyro aiming" button:gyro],advanced]]];
               }else if(_streamPage==6){NSMutableArray *views=[NSMutableArray arrayWithObject:SW2NLabel(_signedIn?@"NVIDIA · Signed in":@"NVIDIA · Not signed in",20,UIFontWeightBold,UIColor.whiteColor)];if(!_playing&&_signedIn&&!_owned){UIButton *refresh=[self streamButton:@"Refresh library" icon:@"arrow.clockwise" action:@selector(streamRefreshLibrary)];UIButton *out=[self streamButton:@"Sign out…" icon:@"rectangle.portrait.and.arrow.right" action:@selector(streamSignOut)];[focus addObjectsFromArray:@[refresh,out]];[views addObjectsFromArray:@[refresh,out]];}[content addObject:[self streamSection:views]];
-              }else{UILabel *x=SW2NLabel(_diagnosticSummary?:@"No active stream",13,UIFontWeightRegular,SW2NMuted());x.numberOfLines=0;UIButton *advanced=[self streamButton:@"Advanced controller diagnostics" icon:@"waveform.path.ecg" action:@selector(openAdvancedDiagnostics)];UIButton *copy=[self streamButton:@"Copy stream diagnostic report" icon:@"doc.on.doc" action:@selector(copyStreamReport)];[focus addObjectsFromArray:@[copy,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Moonlight SW2 · V36",20,UIFontWeightBold,UIColor.whiteColor),x,copy,advanced]]];}
+              }else{UILabel *x=SW2NLabel(_diagnosticSummary?:@"No active stream",13,UIFontWeightRegular,SW2NMuted());x.numberOfLines=0;UIButton *advanced=[self streamButton:@"Advanced controller diagnostics" icon:@"waveform.path.ecg" action:@selector(openAdvancedDiagnostics)];UIButton *copy=[self streamButton:@"Copy stream diagnostic report" icon:@"doc.on.doc" action:@selector(copyStreamReport)];[focus addObjectsFromArray:@[copy,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Moonlight SW2 · V37",20,UIFontWeightBold,UIColor.whiteColor),x,copy,advanced]]];}
               UIScrollView *scroll=[UIScrollView new];scroll.alwaysBounceVertical=NO;scroll.showsVerticalScrollIndicator=YES;UIStackView *body=[self streamStack:content vertical:YES spacing:13];body.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:body];[NSLayoutConstraint activateConstraints:@[[body.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[body.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],[body.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[body.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],[body.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];UIStackView *middle=[self streamStack:@[rail,split,scroll] vertical:NO spacing:16];middle.alignment=UIStackViewAlignmentFill;[middle setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisVertical];
-              _streamMetrics=SW2NLabel(_playing?(_metricSummary?:@"Waiting for media"):@"Moonlight SW2 · V36",14,UIFontWeightMedium,SW2NMuted());UIButton *back=[self streamButton:_playing?SW2NUI(@"Back to game",@"Zurück zum Spiel",@"Volver al juego"):@"Close" icon:nil action:@selector(resumeLiveMenu)];[self paintButton:back background:SW2NMint() foreground:SW2NInk()];[focus addObject:back];UIStackView *bottom=[self streamStack:@[_streamMetrics,SW2NSpacer(),back] vertical:NO spacing:8];UIStackView *layout=[self streamStack:@[top,[self streamRule],middle,[self streamRule],bottom] vertical:YES spacing:14];layout.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:layout];/* Activate cross-view constraints only after both views share a hierarchy. */[rail.widthAnchor constraintEqualToAnchor:panel.widthAnchor multiplier:.27].active=YES;[NSLayoutConstraint activateConstraints:@[[layout.topAnchor constraintEqualToAnchor:panel.topAnchor constant:17],[layout.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-17],[layout.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:17],[layout.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-17]]];_streamButtons=focus;_streamFocus=MAX(0,MIN(_streamFocus,(NSInteger)focus.count-1));[self streamHighlight];
+              _streamMetrics=SW2NLabel(_playing?(_metricSummary?:@"Waiting for media"):@"Moonlight SW2 · V37",14,UIFontWeightMedium,SW2NMuted());UIButton *back=[self streamButton:_playing?SW2NUI(@"Back to game",@"Zurück zum Spiel",@"Volver al juego"):@"Close" icon:nil action:@selector(resumeLiveMenu)];[self paintButton:back background:SW2NMint() foreground:SW2NInk()];[focus addObject:back];UIStackView *bottom=[self streamStack:@[_streamMetrics,SW2NSpacer(),back] vertical:NO spacing:8];UIStackView *layout=[self streamStack:@[top,[self streamRule],middle,[self streamRule],bottom] vertical:YES spacing:14];layout.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:layout];/* Activate cross-view constraints only after both views share a hierarchy. */[rail.widthAnchor constraintEqualToAnchor:panel.widthAnchor multiplier:.27].active=YES;[NSLayoutConstraint activateConstraints:@[[layout.topAnchor constraintEqualToAnchor:panel.topAnchor constant:17],[layout.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-17],[layout.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:17],[layout.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-17]]];_streamButtons=focus;_streamFocus=MAX(0,MIN(_streamFocus,(NSInteger)focus.count-1));[self streamHighlight];
           }
           -(void)resumeLiveMenu {[_liveMenu removeFromSuperview];_liveMenu=nil;_streamButtons=nil;_streamMetrics=nil;_streamConnection=nil;_streamNetwork=nil;_qualityActual=nil;_profileGlobal=NO;@synchronized(self){_menuOpen=NO;}[self updateInputMode];}
           -(void)confirmEnd {
@@ -4035,7 +4064,7 @@ jobs:
           }
           -(void)copyStreamReport {
               NSDictionary *q=_launchProfile?:@{};NSString *request=[NSString stringWithFormat:@"%@ · %@ FPS · %@ Mbit/s · %@ · HDR %@",q[@"resolution"]?:@"unknown",q[@"fps"]?:@"–",q[@"maxBitrateMbps"]?:@"–",q[@"codec"]?:@"–",q[@"hdr"]?([q[@"hdr"] boolValue]?@"requested":@"off"):@"unknown"];request=[request stringByAppendingFormat:@" · color %@",q[@"colorQuality"]?:@"unknown"];
-              NSString *report=[NSString stringWithFormat:@"Moonlight SW2 V36\nSession: %@\nOriginal request: %@\nLocal preflight: %@\nColor recovery: %@\nInitial connection: %@\nLast connection error: %@\nLast media sample:\n%@",_sessionReport?:@"Not recorded",request,_preflightReport?:@"Not used",_hdrFallbackReport?:@"Not used",_connectReport?:@"Not recorded",_lastPhaseReport?:@"None",_diagnosticSummary?:@"No media sample"];
+              NSString *report=[NSString stringWithFormat:@"Moonlight SW2 V37\nSession: %@\nOriginal request: %@\nLocal preflight: %@\nColor recovery: %@\nInitial connection: %@\nLast connection error: %@\nLast media sample:\n%@",_sessionReport?:@"Not recorded",request,_preflightReport?:@"Not used",_hdrFallbackReport?:@"Not used",_connectReport?:@"Not recorded",_lastPhaseReport?:@"None",_diagnosticSummary?:@"No media sample"];
               UIPasteboard.generalPasteboard.string=report;
               UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Diagnostics copied" message:@"Paste the report into your support conversation. It contains counters and phase names, not login credentials or endpoint addresses." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];if(!self.presentedViewController)[self presentViewController:a animated:YES completion:nil];
           }
@@ -4438,8 +4467,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="36.0"
-          info["CFBundleShortVersionString"]="36.0"
+          info["CFBundleVersion"]="37.0"
+          info["CFBundleShortVersionString"]="37.0"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4530,7 +4559,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v36-color-preflight
+          name: Moonlight-SW2-v37-hdr-display
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
