@@ -1,4 +1,4 @@
-name: Build Moonlight SW2 V38 (HDR colorspace)
+name: Build Moonlight SW2 V39 (Mouse Lab)
 on:
   workflow_dispatch:
     inputs:
@@ -2502,7 +2502,7 @@ jobs:
                 [panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],width,
                 [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-24],
                 [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],[panel.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12]]];
-              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V38" size:21 strong:YES];
+              UILabel *title=[self overlayLabel:@"◐ Moonlight SW2 · V39" size:21 strong:YES];
               UIButton *close=[self overlayButton:CLText(@"Fertig") action:@selector(closeOverlay)];
               UIButton *back=[self overlayButton:CLText(@"Stream-Menü") action:@selector(leaveLibrary)];
               UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,back,close]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=12;
@@ -3304,6 +3304,8 @@ jobs:
               NSUInteger _startupRecoveryAttempts; BOOL _startupWatchdogFired; CFTimeInterval _lastStartupKeyframe,_lastHapticsAttempt;
               NSUInteger _padCaptured,_padAttempts,_padErrors,_mouseEvents,_keyEvents;
               GCMouse *_inputMouse; GCKeyboard *_inputKeyboard;
+              UILabel *_mouseLabLabel; BOOL _mouseLabActive; CFTimeInterval _mouseLabLastRefresh;
+              NSMutableDictionary<NSString *,NSNumber *> *_mouseLabCounts; NSMutableDictionary<NSNumber *,NSNumber *> *_auxHeld; NSDictionary *_mouseLabProfile;
               SFSafariViewController *_loginSheet; BOOL _diagnosticsOpen,_desktopMouse,_hideStreamButtons,_autoResumeChecked;
               BOOL _cursorVisible; CGFloat _scrollX,_scrollY; UIPanGestureRecognizer *_scrollGesture; uint32_t _menuPadFlags,_menuHeld; BOOL _menuArmed,_streamChordHeld; NSInteger _streamPage,_streamFocus; NSArray<UIButton *> *_streamButtons; UILabel *_streamMetrics,*_streamConnection,*_streamNetwork; NSString *_networkSummary,*_metricSummary; NSInteger _adaptiveTarget,_badNetworkSamples,_goodNetworkSamples;
               BOOL _absoluteDirty; CGFloat _absoluteX,_absoluteY,_absoluteScale; uint16_t _remoteW,_remoteH;
@@ -3409,6 +3411,7 @@ jobs:
               [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(backgrounded) name:UIApplicationWillResignActiveNotification object:nil];
               [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(foregrounded) name:UIApplicationDidBecomeActiveNotification object:nil];
               [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bindPhysicalInput) name:GCMouseDidConnectNotification object:nil];
+              [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bindPhysicalInput) name:GCMouseDidDisconnectNotification object:nil];
               [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bindPhysicalInput) name:GCKeyboardDidConnectNotification object:nil];
               [self bindPhysicalInput];[self restoreLogin];
           }
@@ -3578,7 +3581,7 @@ jobs:
               BOOL diag=_pad.overlay.superview!=nil;
               if(diag!=_diagnosticsOpen){@synchronized(self){_diagnosticsOpen=diag;}[self neutralInput];[self updateInputMode];}
               [self libraryPadTick];
-              [self streamPadTick];
+              [self streamPadTick];[self mouseLabUpdate];
               if(_playing)_pad.badge.hidden=YES;
               [self updateLocalCursor];
               if(!_pad.lastReport||-[_pad.lastReport timeIntervalSinceNow]>.35){
@@ -3872,7 +3875,7 @@ jobs:
                           NSArray *trace=SW2NArray(d[@"trace"]);
                           NSString *details=[trace componentsJoinedByString:@" · "];
                           self->_profile.numberOfLines=0;
-                          self->_lastPhaseReport=[NSString stringWithFormat:@"Native transport · %@ | phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",SW2NError(r,@"Connect"),phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];self->_profile.text=[NSString stringWithFormat:@"V38 diagnostic\n%@",self->_lastPhaseReport];
+                          self->_lastPhaseReport=[NSString stringWithFormat:@"Native transport · %@ | phase: %@ · elapsed: %@ ms · endpoints: %lu\n%@",SW2NError(r,@"Connect"),phase.length?phase:@"preflight",elapsed?:@"–",(unsigned long)endpointCount,details];self->_profile.text=[NSString stringWithFormat:@"V39 diagnostic\n%@",self->_lastPhaseReport];
                           NSString *code=SW2NStr(SW2NDict(r[@"error"])[@"code"]);
                           if([code isEqual:@"sdr8_profile_mismatch"]){self->_hdrFallbackReport=[NSString stringWithFormat:@"%@ SDR8 not accepted by existing allocation. A new session is required.",self->_hdrFallbackReport?:@""];[self showFailure:@"Existing cloud session retained its color profile. End and restart in SDR8 or keep the game."];return;}
                           if([@[@"nvst-startup-timeout",@"nvst-connect-timeout",@"nvst-rtsp-failed",@"nvst-color-mismatch",@"invalid_params",@"unsupported_profile",@"streamer_backend_unavailable",@"streamer_color_unavailable",@"streamer_codec_unavailable",@"streamer_mode_unavailable"] containsObject:code]&&[self trySDRFallback:code])return;
@@ -3949,7 +3952,7 @@ jobs:
               _libraryStack.hidden=NO;_video.hidden=YES;_liveHUD.hidden=YES;_liveExit.hidden=YES;_inputMode.hidden=YES;[self updateInputMode];_header.hidden=NO; _status.text=message; [self->_primary setTitle:@"End session and exit" forState:UIControlStateNormal];_primary.hidden=NO;_allocating=YES;
           }
           -(void)neutralInput {
-              @synchronized(self){_padSnapshot=@[@(_pad.arrived),@0,@0,@0,@0,@0,@0,@0];[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];_mouseDX=0;_mouseDY=0;_scrollX=0;_scrollY=0;_cursorDX=0;_cursorDY=0;_releaseInput=YES;}
+              @synchronized(self){_padSnapshot=@[@(_pad.arrived),@0,@0,@0,@0,@0,@0,@0];[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];_mouseDX=0;_mouseDY=0;_scrollX=0;_scrollY=0;_cursorDX=0;_cursorDY=0;[_auxHeld removeAllObjects];_releaseInput=YES;}
               [_pad stopGameRumble];
               dispatch_async(_work,^{if(self->_transport)[self drainNativeInput];});
           }
@@ -4005,6 +4008,65 @@ jobs:
           -(void)streamCursorToggle {BOOL on=_playing?!_cursorVisible:![self gameInput:@"SW2GameCursor" fallback:@"SW2DefaultCursor"];if(_playing)_cursorVisible=on;[self saveGameInput:on key:@"SW2GameCursor" fallback:@"SW2DefaultCursor"];[self renderStreamMenu];}
           -(void)streamMouseToggle {BOOL on=_playing?!_desktopMouse:![self gameInput:@"SW2GameMouse" fallback:@"SW2DesktopMouse"];if(_playing){[self neutralInput];@synchronized(self){_desktopMouse=on;_absoluteDirty=on;}}[self saveGameInput:on key:@"SW2GameMouse" fallback:@"SW2DesktopMouse"];[self renderStreamMenu];}
           -(void)streamHUDToggle {NSInteger mode=([self hudMode]+1)%3;[NSUserDefaults.standardUserDefaults setInteger:mode forKey:@"SW2V30HUD"];_liveHUD.hidden=!_playing||mode==0;if(mode==1)_liveHUD.text=_actualSummary?:@"Waiting for media";else if(mode==2)_liveHUD.text=_diagnosticSummary?:@"Waiting for media";[self renderStreamMenu];}
+          // Mouse Lab records only while this settings section is open. No raw USB access.
+          -(NSDictionary *)mouseLabSettings {
+              NSDictionary *all=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"SW2MouseProfilesV39"];
+              NSString *gid=[self profileGameID]; NSDictionary *global=SW2NDict(all[@"global"]);
+              NSMutableDictionary *p=[global mutableCopy];if(!p)p=[NSMutableDictionary dictionary];
+              if(gid.length)[p addEntriesFromDictionary:SW2NDict(all[[ @"game:" stringByAppendingString:gid]])];
+              return p;
+          }
+          -(void)mouseLabReload {NSDictionary *p=[self mouseLabSettings];@synchronized(self){_mouseLabProfile=[p copy];}}
+          -(void)mouseLabSave:(NSNumber *)value key:(NSString *)key {
+              NSString *gid=[self profileGameID];NSString *scope=gid.length?[@"game:" stringByAppendingString:gid]:@"global";
+              NSUserDefaults *d=NSUserDefaults.standardUserDefaults;NSMutableDictionary *all=[[d dictionaryForKey:@"SW2MouseProfilesV39"] mutableCopy]?:[NSMutableDictionary dictionary];
+              NSMutableDictionary *p=[SW2NDict(all[scope]) mutableCopy]?:[NSMutableDictionary dictionary];p[key]=value;all[scope]=p;[d setObject:all forKey:@"SW2MouseProfilesV39"];[self mouseLabReload];
+          }
+          -(NSUInteger)mouseLabBinding:(NSUInteger)i profile:(NSDictionary *)p {NSNumber *n=p[[NSString stringWithFormat:@"aux%lu",(unsigned long)i]];return n?n.unsignedIntegerValue:(i<2?i+4:0);}
+          -(NSArray<NSNumber *> *)mouseLabChoices {return @[@0,@4,@5,@120,@108,@121,@109,@130,@131,@132,@133,@134,@144];}
+          -(NSString *)mouseLabBindingName:(NSUInteger)n {
+              if(n==0)return @"Off";if(n==4||n==5)return [NSString stringWithFormat:@"Mouse %lu",(unsigned long)n];
+              uint16_t vk=SW2NVirtualKey((NSInteger)n-100);return vk==32?@"Space":vk?[NSString stringWithFormat:@"Key %C",(unichar)vk]:@"Off";
+          }
+          -(void)mouseLabCycleBinding:(UIButton *)b {
+              NSUInteger i=(NSUInteger)b.tag;NSDictionary *p=[self mouseLabSettings];NSArray *choices=[self mouseLabChoices];NSUInteger j=[choices indexOfObject:@([self mouseLabBinding:i profile:p])];
+              [self neutralInput];[self mouseLabSave:choices[j==NSNotFound?0:(j+1)%choices.count] key:[NSString stringWithFormat:@"aux%lu",(unsigned long)i]];[self renderStreamMenu];
+          }
+          -(void)mouseLabCycleSensitivity {
+              NSNumber *v=[self mouseLabSettings][@"sensitivity"]?:@100;NSArray *a=@[@50,@75,@100,@125,@150,@200];NSUInteger i=[a indexOfObject:v];[self mouseLabSave:a[i==NSNotFound?2:(i+1)%a.count] key:@"sensitivity"];[self renderStreamMenu];
+          }
+          -(void)mouseLabEvent:(NSString *)event {
+              @synchronized(self){if(!_mouseLabActive)return;if(!_mouseLabCounts)_mouseLabCounts=[NSMutableDictionary dictionary];_mouseLabCounts[event]=@([_mouseLabCounts[event] unsignedIntegerValue]+1);}
+          }
+          -(NSString *)mouseLabReport {
+              GCMouseInput *m=_inputMouse.mouseInput;NSDictionary *counts;@synchronized(self){counts=[_mouseLabCounts copy]?:@{};}
+              NSMutableString *s=[NSMutableString stringWithFormat:@"Mouse Lab V39 · %@\nAvailable: left %@ · right %@ · middle %@ · auxiliary %lu\nLogitech onboard memory: not accessible through GameController\n",_inputMouse.vendorName?:(_inputMouse?@"Mouse":@"No mouse connected"),m.leftButton?@"yes":@"no",m.rightButton?@"yes":@"no",m.middleButton?@"yes":@"no",(unsigned long)m.auxiliaryButtons.count];
+              if(!counts.count)[s appendString:@"Press each physical button, tilt and scroll the wheel. No events yet."];
+              else for(NSString *k in [[counts allKeys] sortedArrayUsingSelector:@selector(localizedStandardCompare:)])[s appendFormat:@"%@ · %@\n",k,counts[k]];
+              return s;
+          }
+          -(void)mouseLabClear {@synchronized(self){[_mouseLabCounts removeAllObjects];}[self mouseLabUpdate];}
+          -(void)mouseLabCopy {UIPasteboard.generalPasteboard.string=[self mouseLabReport];}
+          -(void)mouseLabUpdate {if(!_mouseLabLabel||!_mouseLabLabel.superview)return;CFTimeInterval now=CACurrentMediaTime();if(now-_mouseLabLastRefresh<.20)return;_mouseLabLastRefresh=now;_mouseLabLabel.text=[self mouseLabReport];}
+          -(UIView *)mouseLabSection:(NSMutableArray<UIButton *> *)focus {
+              NSDictionary *p=[self mouseLabSettings];NSString *scope=[self profileGameID].length?@"Selected game · auto save":@"Global defaults";
+              _mouseLabLabel=SW2NLabel([self mouseLabReport],14,UIFontWeightRegular,SW2NMint());_mouseLabLabel.numberOfLines=0;
+              UIButton *clear=[self streamButton:@"Clear test" icon:@"arrow.counterclockwise" action:@selector(mouseLabClear)];UIButton *copy=[self streamButton:@"Copy mouse report" icon:@"doc.on.doc" action:@selector(mouseLabCopy)];UIButton *sens=[self streamButton:[NSString stringWithFormat:@"%@ %%",p[@"sensitivity"]?:@100] icon:@"chevron.down" action:@selector(mouseLabCycleSensitivity)];
+              [focus addObjectsFromArray:@[clear,copy,sens]];NSMutableArray *views=[NSMutableArray arrayWithArray:@[SW2NLabel(@"Mouse Lab",20,UIFontWeightBold,UIColor.whiteColor),SW2NLabel(scope,13,UIFontWeightMedium,SW2NMuted()),_mouseLabLabel,clear,copy,[self streamRow:@"Mouse sensitivity" button:sens]]];
+              NSUInteger n=MIN((NSUInteger)16,_inputMouse.mouseInput.auxiliaryButtons.count);
+              for(NSUInteger i=0;i<n;i++){UIButton *b=[self streamButton:[self mouseLabBindingName:[self mouseLabBinding:i profile:p]] icon:@"chevron.down" action:@selector(mouseLabCycleBinding:)];b.tag=i;[focus addObject:b];[views addObject:[self streamRow:[NSString stringWithFormat:@"Auxiliary %lu",(unsigned long)i+1] button:b]];}
+              UILabel *hint=SW2NLabel(@"Mouse 4/5 forwarding is experimental. Only buttons exposed by iPadOS can be mapped. Keyboard HID codes may also come from onboard bindings.",13,UIFontWeightRegular,SW2NMuted());hint.numberOfLines=0;[views addObject:hint];return [self streamSection:views];
+          }
+          -(void)captureAuxiliary:(NSUInteger)i pressed:(BOOL)pressed {
+              @synchronized(self){if(_mouseLabActive)[self mouseLabEvent:[NSString stringWithFormat:@"Aux %lu %@",(unsigned long)i+1,pressed?@"down":@"up"]];if(![self inputActive])return;
+                  if(!_auxHeld)_auxHeld=[NSMutableDictionary dictionary];NSNumber *index=@(i);NSUInteger mapping=0;
+                  if(pressed){if(_auxHeld[index])return;mapping=[self mouseLabBinding:i profile:_mouseLabProfile];if(!mapping)return;if([[_auxHeld allValues] containsObject:@(mapping)])return;_auxHeld[index]=@(mapping);}
+                  else {mapping=[_auxHeld[index] unsignedIntegerValue];[_auxHeld removeObjectForKey:index];if(!mapping)return;}
+                  if(mapping==4||mapping==5)[self captureButton:(uint8_t)mapping pressed:pressed];else if(mapping>=100)[self captureKey:(GCKeyCode)(mapping-100) pressed:pressed];
+              }
+          }
+          -(void)mouseLabMotion:(CGFloat)dx y:(CGFloat)dy {CGFloat scale;@synchronized(self){if(_mouseLabActive)[self mouseLabEvent:@"Movement"];scale=[(_mouseLabProfile[@"sensitivity"]?:@100) doubleValue]/100.;}if(scale<.5||scale>2)scale=1;[self captureMotionX:dx*scale y:dy*scale];}
+          -(void)mouseLabButton:(uint8_t)b pressed:(BOOL)pressed {if(b>=1&&b<=3)[self mouseLabEvent:[NSString stringWithFormat:@"%@ %@",@[@"Left",@"Middle",@"Right"][b-1],pressed?@"down":@"up"]];[self captureButton:b pressed:pressed];}
           -(void)streamSelectPage:(UIButton *)b {_streamPage=b.tag;_streamFocus=b.tag;[self renderStreamMenu];}
           -(void)streamHighlight {for(NSUInteger i=0;i<_streamButtons.count;i++){UIButton *b=_streamButtons[i];b.layer.borderWidth=i==_streamFocus?2:0;b.layer.borderColor=SW2NMint().CGColor;b.layer.cornerRadius=12;if(i==_streamFocus){UIView *p=b.superview;while(p&&![p isKindOfClass:UIScrollView.class])p=p.superview;if(p){[p layoutIfNeeded];[(UIScrollView *)p scrollRectToVisible:CGRectInset([b convertRect:b.bounds toView:p],-8,-8) animated:NO];}}}}
           -(void)streamPadTick {if(!_liveMenu||self.presentedViewController||_pad.overlay.superview)return;uint32_t f;@synchronized(self){f=_menuPadFlags;}if(!_pad.lastReport||-[_pad.lastReport timeIntervalSinceNow]>.8)f=0;if(!_menuArmed){_menuHeld=f;if(!f)_menuArmed=YES;return;}uint32_t e=f&~_menuHeld;_menuHeld=f;if(e&0x1000){[self resumeLiveMenu];return;}if(!_streamButtons.count)return;if(e&0x2000){UIButton *b=_streamButtons[MAX(0,MIN(_streamFocus,(NSInteger)_streamButtons.count-1))];[b sendActionsForControlEvents:UIControlEventTouchUpInside];return;}if(e&15){NSInteger step=(e&(1|4))?-1:1;_streamFocus=MAX(0,MIN((NSInteger)_streamButtons.count-1,_streamFocus+step));[self streamHighlight];}}
@@ -4013,7 +4075,7 @@ jobs:
               _profileGlobal=NO;@synchronized(self){_menuOpen=YES;}[self neutralInput];[self updateInputMode];_streamPage=1;_streamFocus=1;_menuArmed=NO;[self renderStreamMenu];
           }
           -(void)renderStreamMenu {
-              if(!_menuOpen)return;[_liveMenu removeFromSuperview];UIView *shade=[UIView new];shade.translatesAutoresizingMaskIntoConstraints=NO;shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.28];[self.view addSubview:shade];_liveMenu=shade;
+              if(!_menuOpen)return;@synchronized(self){_mouseLabActive=_streamPage==2;}_mouseLabLabel=nil;[_liveMenu removeFromSuperview];UIView *shade=[UIView new];shade.translatesAutoresizingMaskIntoConstraints=NO;shade.backgroundColor=[UIColor colorWithWhite:0 alpha:.28];[self.view addSubview:shade];_liveMenu=shade;
               UILayoutGuide *safe=self.view.safeAreaLayoutGuide;[NSLayoutConstraint activateConstraints:@[[shade.topAnchor constraintEqualToAnchor:self.view.topAnchor],[shade.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],[shade.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[shade.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]]];
               UIView *panel=[UIView new];panel.translatesAutoresizingMaskIntoConstraints=NO;panel.backgroundColor=[SW2NInk() colorWithAlphaComponent:.97];panel.layer.cornerRadius=23;panel.layer.borderWidth=1;panel.layer.borderColor=[SW2NMuted() colorWithAlphaComponent:.40].CGColor;[shade addSubview:panel];
               [NSLayoutConstraint activateConstraints:@[[panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[panel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],[panel.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:.88],[panel.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:.80]]];
@@ -4030,16 +4092,16 @@ jobs:
                   NSString *gid=[self profileGameID];if(gid.length){UIButton *scope=[self streamButton:_profileGlobal?@"Global defaults":@"Selected game · auto save" icon:@"slider.horizontal.3" action:@selector(streamScopeToggle)];[focus addObject:scope];if(_profileGlobal)[content addObject:[self streamSection:@[scope]]];else{UIButton *reset=[self streamButton:@"Use global defaults" icon:@"arrow.counterclockwise" action:@selector(streamResetProfile)];[focus addObject:reset];[content addObject:[self streamSection:@[scope,reset]]];}}UILabel *next=SW2NLabel([NSString stringWithFormat:@"Next session · %@ × %@",q[@"width"],q[@"height"]],14,UIFontWeightMedium,SW2NMuted());_qualityActual=SW2NLabel(_playing?(_actualSummary?:@"Current stream · waiting for media"):@"Not streaming",14,UIFontWeightMedium,SW2NMint());_qualityActual.numberOfLines=2;[content addObject:[self streamSection:@[SW2NLabel(SW2NUI(@"Resolution",@"Auflösung",@"Resolución"),20,UIFontWeightBold,UIColor.whiteColor),r1,r2,next,_qualityActual]]];
                   UIButton *fps=[self streamButton:[NSString stringWithFormat:@"%@ FPS",q[@"fps"]] icon:@"chevron.down" action:@selector(streamCycleFPS)];UIButton *codec=[self streamButton:[q[@"codec"] isEqual:@"auto"]?@"Auto":[q[@"codec"] isEqual:@"hevc"]?@"HEVC":@"H.264" icon:@"chevron.down" action:@selector(streamCycleCodec)];UIButton *rate=[self streamButton:[q[@"adaptive"] boolValue]?SW2NUI(@"Auto · server",@"Auto · Server",@"Auto · servidor"):[NSString stringWithFormat:@"%@ Mbit/s",q[@"mbps"]] icon:@"chevron.down" action:@selector(streamCycleBitrate)];UIButton *hdr=[self streamButton:CLColorMode(q) icon:@"chevron.down" action:@selector(streamHDRToggle)];hdr.enabled=VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);[focus addObjectsFromArray:@[fps,codec,rate]];if(hdr.enabled)[focus addObject:hdr];
                   [content addObject:[self streamSection:@[SW2NLabel(SW2NUI(@"Picture quality",@"Bildqualität",@"Calidad de imagen"),20,UIFontWeightBold,UIColor.whiteColor),[self streamRow:SW2NUI(@"Frame rate",@"Bildrate",@"Fotogramas") button:fps],[self streamRule],[self streamRow:@"Codec" button:codec],[self streamRule],[self streamRow:@"Bitrate" button:rate],[self streamRule],[self streamRow:SW2NUI(@"Color mode",@"Farbmodus",@"Modo de color") button:hdr],SW2NLabel(SW2NUI(@"Changes apply to the next new cloud session.",@"Änderungen gelten für die nächste neue Cloud-Sitzung.",@"Cambios para la próxima sesión nueva."),13,UIFontWeightRegular,SW2NMuted())]]];
-              }else if(_streamPage==2){BOOL cursorOn=_playing?_cursorVisible:[self gameInput:@"SW2GameCursor" fallback:@"SW2DefaultCursor"];BOOL mouseOn=_playing?_desktopMouse:[self gameInput:@"SW2GameMouse" fallback:@"SW2DesktopMouse"];UIButton *cursor=[self streamButton:cursorOn?@"Desktop visible":@"Game only" icon:@"cursorarrow" action:@selector(streamCursorToggle)];UIButton *mouse=[self streamButton:mouseOn?@"Absolute":@"Relative" icon:@"computermouse" action:@selector(streamMouseToggle)];UIButton *reconnect=[self streamButton:@"Reconnect controller" icon:@"arrow.clockwise" action:@selector(streamReconnectPad)];UIButton *overlay=[self streamButton:@"Advanced controller settings" icon:@"gamecontroller" action:@selector(openControllerSettings)];[focus addObjectsFromArray:@[cursor,mouse,reconnect,overlay]];[content addObject:[self streamSection:@[SW2NLabel(@"Mouse & controller",20,UIFontWeightBold,UIColor.whiteColor),[self streamRow:@"Local cursor" button:cursor],[self streamRow:@"Mouse motion" button:mouse],reconnect,overlay,SW2NLabel(_padText?:@"SW2 · SYNC",14,UIFontWeightMedium,SW2NMuted())]]];
+              }else if(_streamPage==2){BOOL cursorOn=_playing?_cursorVisible:[self gameInput:@"SW2GameCursor" fallback:@"SW2DefaultCursor"];BOOL mouseOn=_playing?_desktopMouse:[self gameInput:@"SW2GameMouse" fallback:@"SW2DesktopMouse"];UIButton *cursor=[self streamButton:cursorOn?@"Desktop visible":@"Game only" icon:@"cursorarrow" action:@selector(streamCursorToggle)];UIButton *mouse=[self streamButton:mouseOn?@"Absolute":@"Relative" icon:@"computermouse" action:@selector(streamMouseToggle)];UIButton *reconnect=[self streamButton:@"Reconnect controller" icon:@"arrow.clockwise" action:@selector(streamReconnectPad)];UIButton *overlay=[self streamButton:@"Advanced controller settings" icon:@"gamecontroller" action:@selector(openControllerSettings)];[focus addObjectsFromArray:@[cursor,mouse,reconnect,overlay]];[content addObject:[self streamSection:@[SW2NLabel(@"Mouse & controller",20,UIFontWeightBold,UIColor.whiteColor),[self streamRow:@"Local cursor" button:cursor],[self streamRow:@"Mouse motion" button:mouse],reconnect,overlay,SW2NLabel(_padText?:@"SW2 · SYNC",14,UIFontWeightMedium,SW2NMuted())]]];[content addObject:[self mouseLabSection:focus]];
               }else if(_streamPage==3){UIButton *hud=[self streamButton:@[@"Off",@"Compact",@"Diagnostics"][[self hudMode]] icon:@"chevron.down" action:@selector(streamHUDToggle)];[focus addObject:hud];[content addObject:[self streamSection:@[SW2NLabel(@"Network",20,UIFontWeightBold,UIColor.whiteColor),(_streamNetwork=SW2NLabel(_networkSummary?:@"Not streaming",16,UIFontWeightMedium,SW2NMint())),[self streamRow:@"Statistics overlay" button:hud],SW2NLabel(@"Auto uses server Data Saver (resolution/FPS may change) and learns a bitrate cap for a future session.",13,UIFontWeightRegular,SW2NMuted())]]];
               }else if(_streamPage==4){NSMutableArray *views=[NSMutableArray arrayWithObject:SW2NLabel(@"Session",20,UIFontWeightBold,UIColor.whiteColor)];if(_playing){UIButton *library=[self streamButton:@"Back to library · keep game" icon:@"books.vertical" action:@selector(detachToLibrary)];[focus addObject:library];[views addObject:library];UIButton *resume=[self streamButton:@"Reconnect same session" icon:@"arrow.clockwise" action:@selector(reconnectCurrent)];UIButton *end=[self streamButton:@"End game…" icon:@"power" action:@selector(confirmEnd)];[self paintButton:end background:SW2NInk() foreground:UIColor.systemRedColor];[focus addObjectsFromArray:@[resume,end]];[views addObjectsFromArray:@[resume,end]];}else if(_signedIn){UIButton *resume=[self streamButton:@"Resume existing session" icon:@"play.fill" action:@selector(streamResumeExisting)];[focus addObject:resume];[views addObject:resume];}BOOL on=![NSUserDefaults.standardUserDefaults objectForKey:@"SW2AutoResume"]||[NSUserDefaults.standardUserDefaults boolForKey:@"SW2AutoResume"];UIButton *autoResume=[self streamButton:on?@"On":@"Off" icon:nil action:@selector(streamAutoResumeToggle)];[focus addObject:autoResume];[views addObject:[self streamRow:@"Auto resume" button:autoResume]];[content addObject:[self streamSection:views]];
               }else if(_streamPage==5){UIButton *gyro=[self streamButton:_pad.gyroEnabled?@"On":@"Off" icon:nil action:@selector(streamGyroToggle)];UIButton *advanced=[self streamButton:@"Calibration, axes & sensitivity" icon:@"slider.horizontal.3" action:@selector(openGyroSettings)];[focus addObjectsFromArray:@[gyro,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Gyro",20,UIFontWeightBold,UIColor.whiteColor),[self streamRow:@"Gyro aiming" button:gyro],advanced]]];
               }else if(_streamPage==6){NSMutableArray *views=[NSMutableArray arrayWithObject:SW2NLabel(_signedIn?@"NVIDIA · Signed in":@"NVIDIA · Not signed in",20,UIFontWeightBold,UIColor.whiteColor)];if(!_playing&&_signedIn&&!_owned){UIButton *refresh=[self streamButton:@"Refresh library" icon:@"arrow.clockwise" action:@selector(streamRefreshLibrary)];UIButton *out=[self streamButton:@"Sign out…" icon:@"rectangle.portrait.and.arrow.right" action:@selector(streamSignOut)];[focus addObjectsFromArray:@[refresh,out]];[views addObjectsFromArray:@[refresh,out]];}[content addObject:[self streamSection:views]];
-              }else{UILabel *x=SW2NLabel(_diagnosticSummary?:@"No active stream",13,UIFontWeightRegular,SW2NMuted());x.numberOfLines=0;UIButton *advanced=[self streamButton:@"Advanced controller diagnostics" icon:@"waveform.path.ecg" action:@selector(openAdvancedDiagnostics)];UIButton *copy=[self streamButton:@"Copy stream diagnostic report" icon:@"doc.on.doc" action:@selector(copyStreamReport)];[focus addObjectsFromArray:@[copy,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Moonlight SW2 · V38",20,UIFontWeightBold,UIColor.whiteColor),x,copy,advanced]]];}
+              }else{UILabel *x=SW2NLabel(_diagnosticSummary?:@"No active stream",13,UIFontWeightRegular,SW2NMuted());x.numberOfLines=0;UIButton *advanced=[self streamButton:@"Advanced controller diagnostics" icon:@"waveform.path.ecg" action:@selector(openAdvancedDiagnostics)];UIButton *copy=[self streamButton:@"Copy stream diagnostic report" icon:@"doc.on.doc" action:@selector(copyStreamReport)];[focus addObjectsFromArray:@[copy,advanced]];[content addObject:[self streamSection:@[SW2NLabel(@"Moonlight SW2 · V39",20,UIFontWeightBold,UIColor.whiteColor),x,copy,advanced]]];}
               UIScrollView *scroll=[UIScrollView new];scroll.alwaysBounceVertical=NO;scroll.showsVerticalScrollIndicator=YES;UIStackView *body=[self streamStack:content vertical:YES spacing:13];body.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:body];[NSLayoutConstraint activateConstraints:@[[body.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],[body.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],[body.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],[body.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],[body.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor]]];UIStackView *middle=[self streamStack:@[rail,split,scroll] vertical:NO spacing:16];middle.alignment=UIStackViewAlignmentFill;[middle setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisVertical];
-              _streamMetrics=SW2NLabel(_playing?(_metricSummary?:@"Waiting for media"):@"Moonlight SW2 · V38",14,UIFontWeightMedium,SW2NMuted());UIButton *back=[self streamButton:_playing?SW2NUI(@"Back to game",@"Zurück zum Spiel",@"Volver al juego"):@"Close" icon:nil action:@selector(resumeLiveMenu)];[self paintButton:back background:SW2NMint() foreground:SW2NInk()];[focus addObject:back];UIStackView *bottom=[self streamStack:@[_streamMetrics,SW2NSpacer(),back] vertical:NO spacing:8];UIStackView *layout=[self streamStack:@[top,[self streamRule],middle,[self streamRule],bottom] vertical:YES spacing:14];layout.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:layout];/* Activate cross-view constraints only after both views share a hierarchy. */[rail.widthAnchor constraintEqualToAnchor:panel.widthAnchor multiplier:.27].active=YES;[NSLayoutConstraint activateConstraints:@[[layout.topAnchor constraintEqualToAnchor:panel.topAnchor constant:17],[layout.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-17],[layout.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:17],[layout.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-17]]];_streamButtons=focus;_streamFocus=MAX(0,MIN(_streamFocus,(NSInteger)focus.count-1));[self streamHighlight];
+              _streamMetrics=SW2NLabel(_playing?(_metricSummary?:@"Waiting for media"):@"Moonlight SW2 · V39",14,UIFontWeightMedium,SW2NMuted());UIButton *back=[self streamButton:_playing?SW2NUI(@"Back to game",@"Zurück zum Spiel",@"Volver al juego"):@"Close" icon:nil action:@selector(resumeLiveMenu)];[self paintButton:back background:SW2NMint() foreground:SW2NInk()];[focus addObject:back];UIStackView *bottom=[self streamStack:@[_streamMetrics,SW2NSpacer(),back] vertical:NO spacing:8];UIStackView *layout=[self streamStack:@[top,[self streamRule],middle,[self streamRule],bottom] vertical:YES spacing:14];layout.translatesAutoresizingMaskIntoConstraints=NO;[panel addSubview:layout];/* Activate cross-view constraints only after both views share a hierarchy. */[rail.widthAnchor constraintEqualToAnchor:panel.widthAnchor multiplier:.27].active=YES;[NSLayoutConstraint activateConstraints:@[[layout.topAnchor constraintEqualToAnchor:panel.topAnchor constant:17],[layout.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-17],[layout.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:17],[layout.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-17]]];_streamButtons=focus;_streamFocus=MAX(0,MIN(_streamFocus,(NSInteger)focus.count-1));[self streamHighlight];
           }
-          -(void)resumeLiveMenu {[_liveMenu removeFromSuperview];_liveMenu=nil;_streamButtons=nil;_streamMetrics=nil;_streamConnection=nil;_streamNetwork=nil;_qualityActual=nil;_profileGlobal=NO;@synchronized(self){_menuOpen=NO;}[self updateInputMode];}
+          -(void)resumeLiveMenu {@synchronized(self){_mouseLabActive=NO;}_mouseLabLabel=nil;[self mouseLabReload];[_liveMenu removeFromSuperview];_liveMenu=nil;_streamButtons=nil;_streamMetrics=nil;_streamConnection=nil;_streamNetwork=nil;_qualityActual=nil;_profileGlobal=NO;@synchronized(self){_menuOpen=NO;}[self updateInputMode];}
           -(void)confirmEnd {
               if(_closing||self.presentedViewController)return;
               UIAlertController *a=[UIAlertController alertControllerWithTitle:@"End game?" message:@"This ends the GeForce NOW cloud session. Save your progress first." preferredStyle:UIAlertControllerStyleAlert];
@@ -4068,7 +4130,7 @@ jobs:
           }
           -(void)copyStreamReport {
               NSDictionary *q=_launchProfile?:@{};NSString *request=[NSString stringWithFormat:@"%@ · %@ FPS · %@ Mbit/s · %@ · HDR %@",q[@"resolution"]?:@"unknown",q[@"fps"]?:@"–",q[@"maxBitrateMbps"]?:@"–",q[@"codec"]?:@"–",q[@"hdr"]?([q[@"hdr"] boolValue]?@"requested":@"off"):@"unknown"];request=[request stringByAppendingFormat:@" · color %@",q[@"colorQuality"]?:@"unknown"];
-              NSString *report=[NSString stringWithFormat:@"Moonlight SW2 V38\nSession: %@\nOriginal request: %@\nLocal preflight: %@\nColor recovery: %@\nInitial connection: %@\nLast connection error: %@\nLast media sample:\n%@",_sessionReport?:@"Not recorded",request,_preflightReport?:@"Not used",_hdrFallbackReport?:@"Not used",_connectReport?:@"Not recorded",_lastPhaseReport?:@"None",_diagnosticSummary?:@"No media sample"];
+              NSString *report=[NSString stringWithFormat:@"Moonlight SW2 V39\nSession: %@\nOriginal request: %@\nLocal preflight: %@\nColor recovery: %@\nInitial connection: %@\nLast connection error: %@\nLast media sample:\n%@",_sessionReport?:@"Not recorded",request,_preflightReport?:@"Not used",_hdrFallbackReport?:@"Not used",_connectReport?:@"Not recorded",_lastPhaseReport?:@"None",_diagnosticSummary?:@"No media sample"];
               UIPasteboard.generalPasteboard.string=report;
               UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Diagnostics copied" message:@"Paste the report into your support conversation. It contains counters and phase names, not login credentials or endpoint addresses." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];if(!self.presentedViewController)[self presentViewController:a animated:YES completion:nil];
           }
@@ -4247,16 +4309,17 @@ jobs:
           -(void)captureButton:(uint8_t)button pressed:(BOOL)pressed {
               @synchronized(self){
                   if(![self inputActive])return;
-                  if(_pendingInput.count>=128){_releaseInput=YES;[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];return;}
+                  if(_pendingInput.count>=128){_releaseInput=YES;[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];[_auxHeld removeAllObjects];return;}
                   _mouseEvents++;[_pendingInput addObject:SW2NInputPacket(pressed?8:9,button,0,[self inputTimestamp])];
               }
           }
           -(void)captureKey:(GCKeyCode)code pressed:(BOOL)pressed {
+              @synchronized(self){if(_mouseLabActive){if(pressed)[self mouseLabEvent:[NSString stringWithFormat:@"Keyboard HID %ld",(long)code]];return;}}
               if((code>=65&&code<=68)&&_playing){if(pressed)dispatch_async(dispatch_get_main_queue(),^{if(code==67)[self toggleDiagnostics];else if(code==68){if(self->_liveMenu)[self resumeLiveMenu];else [self openLiveMenu];}else if(code==65)[self streamCursorToggle];else if(!self->_menuOpen&&!self->_diagnosticsOpen)[self toggleInputMode];});return;}
               uint16_t vk=SW2NVirtualKey(code);if(!vk)return;
               @synchronized(self){
                   if(![self inputActive])return;
-                  if(_pendingInput.count>=128){_releaseInput=YES;[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];return;}
+                  if(_pendingInput.count>=128){_releaseInput=YES;[_pendingInput removeAllObjects];[_capturedKeys removeAllObjects];[_auxHeld removeAllObjects];return;}
                   if(pressed)[_capturedKeys addObject:@(vk)];else [_capturedKeys removeObject:@(vk)];
                   _keyEvents++;[_pendingInput addObject:SW2NInputPacket(pressed?3:4,vk,SW2NModifiers(_capturedKeys),[self inputTimestamp])];
               }
@@ -4304,22 +4367,26 @@ jobs:
           -(void)captureScrollX:(CGFloat)x y:(CGFloat)y { @synchronized(self){if(![self inputActive])return;_scrollX=MAX(-32767,MIN(32767,_scrollX+x));_scrollY=MAX(-32767,MIN(32767,_scrollY+y));_mouseEvents++;}}
           -(void)recordScroll:(UIPanGestureRecognizer *)g {if(![self inputActive]||_inputMouse)return;CGPoint d=[g translationInView:_video];[g setTranslation:CGPointZero inView:_video];[self captureScrollX:-d.x*3 y:d.y*3];}
           -(void)bindPhysicalInput {
-              if(_closing)return;
-              if(_inputMouse!=GCMouse.current){
-                  _inputMouse.mouseInput.mouseMovedHandler=nil;_inputMouse.mouseInput.leftButton.pressedChangedHandler=nil;_inputMouse.mouseInput.rightButton.pressedChangedHandler=nil;_inputMouse.mouseInput.middleButton.pressedChangedHandler=nil;_inputMouse.mouseInput.scroll.valueChangedHandler=nil;
+              if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{[self bindPhysicalInput];});return;}
+              if(_closing)return;[self mouseLabReload];BOOL changed=_inputMouse!=GCMouse.current;
+              if(changed){
+                  if(_inputMouse&&_playing)[self neutralInput];
+                  _inputMouse.mouseInput.mouseMovedHandler=nil;_inputMouse.mouseInput.leftButton.pressedChangedHandler=nil;_inputMouse.mouseInput.rightButton.pressedChangedHandler=nil;_inputMouse.mouseInput.middleButton.pressedChangedHandler=nil;_inputMouse.mouseInput.scroll.valueChangedHandler=nil;for(GCControllerButtonInput *aux in _inputMouse.mouseInput.auxiliaryButtons)aux.pressedChangedHandler=nil;
                   _inputMouse=GCMouse.current;
               }
               if(_inputKeyboard!=GCKeyboard.coalescedKeyboard){_inputKeyboard.keyboardInput.keyChangedHandler=nil;_inputKeyboard=GCKeyboard.coalescedKeyboard;}
               __weak SW2NativeCloudController *weakSelf=self;
-              _inputMouse.mouseInput.mouseMovedHandler=^(GCMouseInput *input,float dx,float dy){[weakSelf captureMotionX:dx y:-dy];};
-              _inputMouse.mouseInput.leftButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf captureButton:1 pressed:pressed];};
-              _inputMouse.mouseInput.rightButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf captureButton:3 pressed:pressed];};
-              _inputMouse.mouseInput.middleButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf captureButton:2 pressed:pressed];};
-              _inputMouse.mouseInput.scroll.valueChangedHandler=^(GCControllerDirectionPad *dpad,float x,float y){[weakSelf captureScrollX:x*120 y:y*120];};
+              _inputMouse.mouseInput.mouseMovedHandler=^(GCMouseInput *input,float dx,float dy){[weakSelf mouseLabMotion:dx y:-dy];};
+              _inputMouse.mouseInput.leftButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf mouseLabButton:1 pressed:pressed];};
+              _inputMouse.mouseInput.rightButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf mouseLabButton:3 pressed:pressed];};
+              _inputMouse.mouseInput.middleButton.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf mouseLabButton:2 pressed:pressed];};
+              _inputMouse.mouseInput.scroll.valueChangedHandler=^(GCControllerDirectionPad *dpad,float x,float y){[weakSelf mouseLabEvent:x!=0?@"Wheel horizontal":@"Wheel vertical"];[weakSelf captureScrollX:x*120 y:y*120];};
+              NSUInteger i=0;for(GCControllerButtonInput *aux in _inputMouse.mouseInput.auxiliaryButtons){NSUInteger index=i++;aux.pressedChangedHandler=^(GCControllerButtonInput *input,float value,BOOL pressed){[weakSelf captureAuxiliary:index pressed:pressed];};}
               _inputKeyboard.keyboardInput.keyChangedHandler=^(GCKeyboardInput *keyboard,GCControllerButtonInput *key,GCKeyCode code,BOOL pressed){[weakSelf captureKey:code pressed:pressed];};_secondaryClick.enabled=[self inputActive]&&!_inputMouse.mouseInput.rightButton;
+              if(changed&&_mouseLabActive)[self renderStreamMenu];
           }
           -(void)closeNative {
-              if(_closing)return;[_pad closeOverlay];[self neutralInput];_closing=YES;[self resumeLiveMenu];_inputMouse.mouseInput.mouseMovedHandler=nil;_inputMouse.mouseInput.leftButton.pressedChangedHandler=nil;_inputMouse.mouseInput.rightButton.pressedChangedHandler=nil;_inputMouse.mouseInput.middleButton.pressedChangedHandler=nil;_inputMouse.mouseInput.scroll.valueChangedHandler=nil;_inputKeyboard.keyboardInput.keyChangedHandler=nil;[_authTimer invalidate];_exit.enabled=NO;[self setBusy:YES];_status.text=@"Closing native session…";
+              if(_closing)return;[_pad closeOverlay];[self neutralInput];_closing=YES;[self resumeLiveMenu];_inputMouse.mouseInput.mouseMovedHandler=nil;_inputMouse.mouseInput.leftButton.pressedChangedHandler=nil;_inputMouse.mouseInput.rightButton.pressedChangedHandler=nil;_inputMouse.mouseInput.middleButton.pressedChangedHandler=nil;_inputMouse.mouseInput.scroll.valueChangedHandler=nil;for(GCControllerButtonInput *aux in _inputMouse.mouseInput.auxiliaryButtons)aux.pressedChangedHandler=nil;_inputKeyboard.keyboardInput.keyChangedHandler=nil;[_authTimer invalidate];_exit.enabled=NO;[self setBusy:YES];_status.text=@"Closing native session…";
               if(_mediaTimer){dispatch_source_cancel(_mediaTimer);_mediaTimer=nil;}
               [_padTimer invalidate]; CLReleaseRoute(self); _pad=nil;
               if(_playing||_allocating) _backgroundTask=[UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:^{if(self->_backgroundTask!=UIBackgroundTaskInvalid){[UIApplication.sharedApplication endBackgroundTask:self->_backgroundTask];self->_backgroundTask=UIBackgroundTaskInvalid;}}];
@@ -4471,8 +4538,8 @@ jobs:
           info["NSBluetoothAlwaysUsageDescription"]="Connect your Switch 2 Pro Controller to the streaming session."
           info["NSBluetoothPeripheralUsageDescription"]=info["NSBluetoothAlwaysUsageDescription"]
           info["CFBundleDisplayName"]="Moonlight SW2"
-          info["CFBundleVersion"]="38.0"
-          info["CFBundleShortVersionString"]="38.0"
+          info["CFBundleVersion"]="39.0"
+          info["CFBundleShortVersionString"]="39.0"
           plist.write_bytes(plistlib.dumps(info,sort_keys=False))
           print("Patch applied: stream start, stop, disconnect and Bluetooth privacy keys")
           CL_SOURCE_EOF
@@ -4563,7 +4630,7 @@ jobs:
       - name: Upload unsigned IPA and source changes
         uses: actions/upload-artifact@v4
         with:
-          name: Moonlight-SW2-v38-hdr-colorspace
+          name: Moonlight-SW2-v39-mouse-lab
           path: |
             Moonlight_SW2_unsigned.ipa
             upstream-revision.txt
